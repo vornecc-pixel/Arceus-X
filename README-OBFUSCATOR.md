@@ -24,7 +24,16 @@ A self-hosted website + JSON API that protects Lua 5.1 and Luau source code
 ## Quick start
 
 ```bash
-node src/server.js          # http://localhost:3000
+./start.sh                  # http://localhost:3000
+```
+
+That's it. **No API key, no account, no config file** — the server is open on
+whatever port you give it, and protection is always maximum.
+
+```bash
+PORT=8080 ./start.sh           # another port
+HOST=127.0.0.1 ./start.sh      # only reachable from this machine
+node src/server.js             # same thing, without the preflight output
 ```
 
 Optional (enables the "self-verify by executing" checkbox):
@@ -257,13 +266,14 @@ Environment variables:
 | `RATE_WINDOW_MS` | `60000` | Rate-limit window |
 | `MAX_SOURCE_KB` | `1024` | Largest input accepted |
 | `MAX_BODY_MB` | `8` | Largest request body |
-| `API_KEY` | *(unset)* | When set, API calls need `X-Api-Key` / `Authorization: Bearer`. The UI shows a key field automatically |
+| — | — | There is no authentication setting: the server never asks for a key |
 | `CORS_ORIGIN` | *(unset)* | `*` or a comma-separated allow-list, for calling the API from another site |
 
-**Public-instance checklist:** put TLS in front (Render/Fly/nginx do this),
-set `API_KEY` if the instance should not be open to the world, set
-`CORS_ORIGIN` only if you embed the API elsewhere, and keep `RATE_LIMIT`
-modest — the obfuscator is CPU-bound.
+**Running it open:** there is no key to manage — anyone who can reach the port
+can obfuscate. That is the intent for a personal instance. If you ever put it on
+a public host, put TLS in front (Render/Fly/nginx do this), bind to
+`127.0.0.1` behind a reverse proxy, and keep `RATE_LIMIT` modest: obfuscation is
+CPU-bound and a large script will pin a core for a second.
 
 ---
 
@@ -271,8 +281,8 @@ modest — the obfuscator is CPU-bound.
 
 ```
 src/
-  server.js           HTTP server, static hosting, rate limit, API key, CORS
-  cli.js              command-line interface (with --preset)
+  server.js           HTTP server, static hosting, rate limit, CORS
+  cli.js              command-line interface
   verify.js           compile check + behavioural comparison
   lua/
     lexer.js          Lua 5.1 + Luau tokenizer with source spans

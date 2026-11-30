@@ -21,8 +21,6 @@ const els = {
   outCounter: $('outCounter'),
   statusDot: $('statusDot'),
   statusText: $('statusText'),
-  apiKey: $('apiKey'),
-  apiKeyRow: $('apiKeyRow'),
   statsPanel: $('statsPanel'),
   statGrid: $('statGrid'),
   verifyLog: $('verifyLog'),
@@ -115,7 +113,6 @@ async function checkHealth() {
     els.status.title = data.luaVerification
       ? 'A local Lua interpreter is available, so every build is compiled and executed before delivery.'
       : 'No local Lua interpreter (install python3 + lupa) — builds are still compiled-checked by the engine.';
-    if (els.apiKeyRow) els.apiKeyRow.hidden = !data.authRequired;
   } catch {
     els.statusDot.className = 'dot bad';
     els.statusText.textContent = 'server unreachable';
@@ -142,8 +139,6 @@ async function run() {
 
   try {
     const headers = { 'Content-Type': 'application/json' };
-    const key = els.apiKey ? els.apiKey.value.trim() : '';
-    if (key) headers['X-Api-Key'] = key;
 
     const res = await fetch('/api/obfuscate', {
       method: 'POST',
@@ -157,7 +152,6 @@ async function run() {
 
     const data = await res.json();
     if (!res.ok) {
-      if (res.status === 401 && els.apiKeyRow) els.apiKeyRow.hidden = false;
       const where = data.line
         ? `line ${data.line}, column ${data.column}${data.snippet ? ` — ${data.snippet}` : ''}`
         : '';

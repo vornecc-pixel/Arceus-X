@@ -5,12 +5,16 @@
   "description": "Self-hosted Lua/Luau obfuscator with a web UI and JSON API",
   "type": "commonjs",
   "main": "src/server.js",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node test/run.js",
-    "obfuscate": "node src/cli.js"
+    "obfuscate": "node src/cli.js",
+    "serve": "./start.sh",
+    "check": "node test/run.js"
   },
   "license": "MIT"
 }

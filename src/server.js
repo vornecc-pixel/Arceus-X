@@ -14,9 +14,8 @@ const MAX_BODY_BYTES = Number(process.env.MAX_BODY_MB || 8) * 1024 * 1024;
 const RATE_LIMIT = Number(process.env.RATE_LIMIT || 30); // requests per window
 const RATE_WINDOW_MS = Number(process.env.RATE_WINDOW_MS || 60000);
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
-// Optional shared secret: when set, API calls must send `Authorization: Bearer <key>`
-// (or `X-Api-Key`). Leave unset for a local, keyless instance.
-const API_KEY = process.env.API_KEY || '';
+// No authentication: this instance is yours to run. Start it on 127.0.0.1 if you
+// don't want other machines on your network to reach it.
 // Optional CORS allow-list for automating the API from another origin,
 // e.g. CORS_ORIGIN="https://my-site.com" or "*".
 const CORS_ORIGIN = process.env.CORS_ORIGIN || '';
@@ -66,7 +65,7 @@ function corsHeaders(req) {
   return {
     'Access-Control-Allow-Origin': allow === '*' ? '*' : origin,
     'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Api-Key',
+    'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };
@@ -85,21 +84,6 @@ function sendJson(res, status, payload, req) {
 }
 
 /** Constant-time-ish comparison so a shared key cannot be timing-probed. */
-function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
-function apiAuthorized(req) {
-  if (!API_KEY) return true;
-  const auth = req.headers.authorization || '';
-  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const header = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '';
-  return safeEqual(bearer, API_KEY) || safeEqual(header, API_KEY);
-}
-
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -164,10 +148,6 @@ function serveStatic(req, res, pathname) {
 
 // ---- API -------------------------------------------------------------------
 async function handleObfuscate(req, res) {
-  if (!apiAuthorized(req)) {
-    sendJson(res, 401, { error: 'Missing or invalid API key.' }, req);
-    return;
-  }
   if (rateLimited(clientIp(req))) {
     sendJson(res, 429, { error: `Rate limit reached (${RATE_LIMIT}/min). Try again shortly.` }, req);
     return;
@@ -253,7 +233,7 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       luaVerification: luaAvailable(),
-      authRequired: Boolean(API_KEY),
+      open: true,
       limits: {
         maxSourceKb: MAX_SOURCE_BYTES / 1024,
         maxBodyMb: MAX_BODY_BYTES / 1024 / 1024,
