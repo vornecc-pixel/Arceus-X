@@ -9,35 +9,57 @@ const { RuntimeTables } = require('./constants');
 const { VMRuntime } = require('./vm');
 const { ObfuscatorError } = require('./errors');
 
-const DEFAULT_OPTIONS = {
-  strings: 'encrypted',   // 'encrypted' | 'table' | 'keep'
-  numbers: 'hex',         // 'hex' | 'plain'
-  names: 'hex',           // 'hex' | 'letters' | 'readable'
-  globals: false,         // alias read-only globals to chunk-level locals
-  junk: 0,                // extra dead-code blocks (0 = off)
-  wrapFunction: true,     // wrap everything in one local function
+/**
+ * One profile, maximum strength, no knobs.
+ *
+ * Every protection this tool has is on: code virtualization, full
+ * control-flow flattening, encrypted strings, split constants, globals resolved
+ * through _G, opaque guards, dead-code injection, letter-identifiers, an
+ * anti-debug prelude and a function wrapper. The only user-settable input is
+ * `seed` (omit it for a fresh random build).
+ *
+ * This is not a menu on purpose: a "light" mode is just a way to ship weak
+ * output, and every option is a way for someone to accidentally turn a real
+ * protection off.
+ */
+const MAX_OPTIONS = {
+  // data
+  strings: 'encrypted',   // every string literal -> hex payload, run-keyed
+  numbers: 'hex',         // integers emitted as hex where semantics allow
+  names: 'letters',       // identifiers as _aaaa-style names
+  constants: 'split',     // integers live in a scrambled runtime table
+
+  // structure
+  vm: 'blocks',           // code virtualization (per-build opcode mapping)
+  flatten: 'full',        // control-flow flattening of remaining blocks
+  junk: 14,               // dead-code blocks
+  opaque: 4,              // opaque integrity-style guards
+  indirect: 'read',       // globals read through _G[...]
+  globals: false,         // chunk-level rawget aliases (breaks getfenv()
+
+  // shape
+  wrapFunction: true,     // body inside one local function
   stripComments: true,
-  seed: null,             // string; makes output reproducible
-  banner: false,
+  selfDefend: true,       // abort when a Lua debug hook is attached
+  banner: false,          // never leave a "protected by" marker
   indent: 'spaces',
-  // --- protection strength ------------------------------------------------
-  flatten: 'full',        // 'off' | 'sequential' | 'full'  (control-flow flattening)
-  constants: 'split',     // 'off' | 'split'                 (runtime constant table)
-  indirect: 'off',        // 'off' | 'read' | 'all'          (globals via _G[...])
-  opaque: 0,              // opaque constant guards injected per run
-  selfDefend: false,      // refuse to run when a debugger hook is installed
-  vm: 'blocks',           // 'off' | 'blocks'  (code virtualization)
+  seed: null,             // only knob: omit for a fresh build
 };
 
-const PRESETS = {
-  light: { strings: 'table', names: 'hex', flatten: 'off', constants: 'off', junk: 0, wrapFunction: true, vm: 'off' },
-  balanced: { strings: 'encrypted', names: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true, vm: 'off' },
-  strong: { strings: 'encrypted', names: 'hex', flatten: 'full', constants: 'split', junk: 6, wrapFunction: true, opaque: 2, vm: 'blocks' },
-  max: { strings: 'encrypted', names: 'letters', flatten: 'full', constants: 'split', junk: 14, wrapFunction: true, opaque: 4, indirect: 'read', vm: 'blocks' },
-};
+/** Backwards-compatible alias: there is exactly one profile now. */
+const DEFAULT_OPTIONS = MAX_OPTIONS;
+const PRESETS = { max: MAX_OPTIONS };
 
+/**
+ * Normalises options. Anything other than `seed` is forced to the maximum
+ * profile; unknown keys are ignored rather than honoured.
+ */
 function normalizeOptions(input) {
-  const opts = Object.assign({}, DEFAULT_OPTIONS, input || {});
+  const requested = input || {};
+  const opts = Object.assign({}, MAX_OPTIONS);
+  if (requested.seed !== undefined && requested.seed !== null && requested.seed !== '') {
+    opts.seed = String(requested.seed);
+  }
   opts.seed = opts.seed == null || opts.seed === '' ? String(Date.now()) : String(opts.seed);
   if (!['encrypted', 'table', 'keep'].includes(opts.strings)) {
     throw new ObfuscatorError(`invalid "strings" mode: ${opts.strings}`);
@@ -266,4 +288,6 @@ function obfuscateSafe(source, options) {
   };
 }
 
-module.exports = { obfuscate, obfuscateSafe, normalizeOptions, DEFAULT_OPTIONS, PRESETS };
+module.exports = {
+  obfuscate, obfuscateSafe, normalizeOptions, MAX_OPTIONS, DEFAULT_OPTIONS, PRESETS,
+};

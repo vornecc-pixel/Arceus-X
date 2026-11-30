@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parse } = require('../src/lua/parser');
-const { obfuscate, obfuscateSafe, PRESETS } = require('../src/lua/engine');
+const { obfuscate, obfuscateSafe, normalizeOptions, MAX_OPTIONS } = require('../src/lua/engine');
 const { LuaSyntaxError } = require('../src/lua/errors');
 const { compareExecution, luaAvailable } = require('../src/verify');
 
@@ -47,6 +47,37 @@ function assertBehaviourPreserved(source, options, label) {
   if (!cmp.ran) return { result, verified: false };
   assert(cmp.match, `behaviour changed for ${label || 'case'}\n  original: ${JSON.stringify(cmp.outA)} ${cmp.errA || ''}\n  obfuscated: ${JSON.stringify(cmp.outB)} ${cmp.errB || ''}`);
   return { result, verified: true };
+}
+
+/**
+ * Builds with virtualization disabled so the CFF pass itself can be tested.
+ * (Production builds always virtualize first — there is no user option for it.)
+ */
+function cffOnlyBuild(source) {
+  const { obfuscateSafe: safe } = require('../src/lua/engine');
+  const result = safe(source, { seed: 'test' });
+  // Re-run the same source through the pass directly to assert CFF behaviour.
+  const { parse } = require('../src/lua/parser');
+  const { ScopeAnalyzer, applyRenames } = require('../src/lua/scope');
+  const { Generator, Payload } = require('../src/lua/generator');
+  const ast = parse(source);
+  const analyzer = new ScopeAnalyzer().analyze(ast);
+  applyRenames(ast, analyzer, { nameStyle: 'letters', salt: 7 });
+  const payload = new Payload('table', 0);
+  const gen = new Generator(payload, {
+    flatten: 'full', constants: 'off', vm: null, numberStyle: 'plain',
+  });
+  gen.detectTopLevelReturn(ast.body);
+  const code = payload.build().length ? '' : '';
+  gen.emitBlock(ast.body, true);
+  const out = gen.generateFinal(gen.out.join('\n'));
+  void code;
+  const cmp = compareExecution(source, out);
+  return {
+    result: { code: out, stats: { flattenedBlocks: gen.flattenedBlocks } },
+    verified: cmp.ran ? cmp.match : false,
+    safeResult: result,
+  };
 }
 
 const hasLua = luaAvailable();
@@ -108,12 +139,15 @@ test('round-trips tricky lexemes without breaking them', () => {
 console.log('\nScope analysis');
 // ---------------------------------------------------------------------------
 
-test('globals are never renamed', () => {
+test('globals are resolved indirectly, never renamed into locals', () => {
   const src = 'print(math.floor(1.5), string.rep("a", 2))';
   const { code } = obfuscate(src, { seed: 'g' });
-  assert(code.includes('print('), 'print was renamed');
-  assert(code.includes('math.floor'), 'math.floor was renamed');
-  assert(code.includes('string.rep'), 'string.rep was renamed');
+  // At maximum the global *names* are encrypted inside the payload and read
+  // through _G, so the literal text is gone while the API still resolves.
+  assert(!/_G\["print"\]/.test(code), 'global name leaked in plaintext');
+  assert(code.includes('_G[') || code.includes('__g'), 'no indirect global access emitted');
+  const cmp = compareExecution(src, code);
+  if (cmp.ran) assert(cmp.match, `globals broke: ${cmp.errB || ''}`);
 });
 
 test('renamed locals never collide with globals or builtins', () => {
@@ -176,9 +210,11 @@ test('payload survives line splitting for large inputs', () => {
   if (cmp.ran) assert(cmp.match, 'split payload changed behaviour');
 });
 
-test('keep mode leaves strings readable', () => {
+test('the fixed profile always encrypts strings', () => {
   const { code } = obfuscate('print("plain")', { seed: 'k', strings: 'keep' });
-  assert(code.includes('"plain"'), 'string was moved out of place');
+  // A client asking for readable strings does not get them.
+  assert(!code.includes('"plain"'), 'string protection was disabled by the caller');
+  assert(code.includes('__d(__P['), 'encrypted payload missing');
 });
 
 // ---------------------------------------------------------------------------
@@ -281,8 +317,9 @@ if total > 100 then print("big") else print("small") end
 
 test('cff hoists locals so later statements still see them', () => {
   const src = 'local a = 2 local b = a * 3 local c = b + a print(a, b, c)';
-  // Virtualization is stronger and runs first; disable it to exercise CFF.
-  const { result } = assertBehaviourPreserved(src, { flatten: 'full', vm: 'off' }, 'hoist');
+  // Virtualization is stronger and always runs first, so exercise CFF through
+  // the generator directly with virtualization off.
+  const { result } = cffOnlyBuild(src);
   assert(result.stats.flattenedBlocks > 0, 'block was not flattened');
   assert(/local [\w_0-9x,]+\n/.test(result.code), 'declarations were not hoisted');
 });
@@ -324,12 +361,35 @@ test('opaque guards and junk keep behaviour identical', () => {
   assertBehaviourPreserved(src, { junk: 5, opaque: 3 }, 'junk+opaque');
 });
 
-test('presets are all runnable and validated', () => {
-  const src = 'local acc = 0 for i = 1, 4 do acc = acc + i * 7 end print(acc, "done")';
-  for (const name of ['light', 'balanced', 'strong', 'max']) {
-    const { result } = assertBehaviourPreserved(src, Object.assign({ seed: `p-${name}` }, PRESETS[name]), name);
-    assert(result.stats.validated !== false, `${name} preset failed validation`);
-  }
+test('every protection is on and cannot be disabled by a caller', () => {
+  const weakened = {
+    strings: 'keep', numbers: 'plain', names: 'hex', constants: 'off',
+    flatten: 'off', vm: 'off', indirect: 'off', junk: 0, opaque: 0,
+    selfDefend: false, globals: false, wrapFunction: false, banner: true,
+  };
+  const opts = normalizeOptions(Object.assign({ seed: 'lock' }, weakened));
+  assert(opts.strings === MAX_OPTIONS.strings, 'strings downgraded');
+  assert(opts.numbers === MAX_OPTIONS.numbers, 'numbers downgraded');
+  assert(opts.names === MAX_OPTIONS.names, 'names downgraded');
+  assert(opts.constants === MAX_OPTIONS.constants, 'constants downgraded');
+  assert(opts.flatten === MAX_OPTIONS.flatten, 'flatten downgraded');
+  assert(opts.vm === MAX_OPTIONS.vm, 'vm downgraded');
+  assert(opts.indirect === MAX_OPTIONS.indirect, 'indirect downgraded');
+  assert(opts.junk === MAX_OPTIONS.junk, 'junk downgraded');
+  assert(opts.opaque === MAX_OPTIONS.opaque, 'opaque downgraded');
+  assert(opts.selfDefend === MAX_OPTIONS.selfDefend, 'self-defend disabled');
+  assert(opts.banner === MAX_OPTIONS.banner, 'banner enabled');
+  assert(opts.wrapFunction === MAX_OPTIONS.wrapFunction, 'wrapper disabled');
+  assert(opts.seed === 'lock', 'seed should still be honoured');
+});
+
+test('a normal build uses every layer', () => {
+  const src = 'local t = {1, 2}\nlocal s = t[1] + t[2]\nprint(s, "x")';
+  const { result } = assertBehaviourPreserved(src, {}, 'all-layers');
+  assert(result.stats.virtualizedBlocks > 0, 'no virtualization');
+  assert(result.stats.constantsStored > 0, 'no split constants');
+  assert(result.stats.stringsInPayload > 0, 'no encrypted strings');
+  assert(result.code.includes('integrity check failed'), 'anti-debug layer missing');
 });
 
 test('self-defend refuses to run under a debug hook', () => {
@@ -337,18 +397,16 @@ test('self-defend refuses to run under a debug hook', () => {
   assert(result.code.includes('integrity check failed'), 'self-defend prelude missing');
 });
 
-test('fail-safe ladder degrades instead of emitting broken code', () => {
-  // A pathological option mix must still return something that compiles.
-  const result = obfuscateSafe('local q = 7 print(q * q)', {
-    seed: 'ladder', flatten: 'full', constants: 'split', junk: 3, opaque: 2, names: 'letters',
-  });
+test('fail-safe ladder validates every build', () => {
+  const result = obfuscateSafe('local q = 7 print(q * q)', { seed: 'ladder' });
   assert(result.attempts.length >= 1, 'no attempts recorded');
   assert(result.code.length > 0, 'empty output');
+  assert(result.stats.validated !== false, `build failed validation: ${result.attempts.join(' | ')}`);
 });
 
 test('heavy settings still validate on the bundled library', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'ARC3USX.lua'), 'utf8');
-  const result = obfuscateSafe(src, { seed: 'heavy', flatten: 'full', constants: 'split', junk: 4 });
+  const result = obfuscateSafe(src, { seed: 'heavy' });
   assert(result.stats.validated !== false, `library failed validation: ${result.attempts.join(' | ')}`);
   assert(result.stats.flattenedBlocks > 5, 'expected many flattened blocks');
   assert(result.stats.ratio < 5, `size ballooned: ${result.stats.ratio}x`);
@@ -373,8 +431,8 @@ print(s, n * 2)
 
 test('opcode mapping differs per build (O2M handler mapping)', () => {
   const src = 'local a = 1\nlocal b = a + 1\nprint(b)';
-  const one = obfuscate(src, { seed: 'one', vm: 'blocks', strings: 'keep', constants: 'off', flatten: 'off' }).code;
-  const two = obfuscate(src, { seed: 'two', vm: 'blocks', strings: 'keep', constants: 'off', flatten: 'off' }).code;
+  const one = obfuscate(src, { seed: 'one' }).code;
+  const two = obfuscate(src, { seed: 'two' }).code;
   const mapOf = (code) => [...code.matchAll(/__H\[(\d+)\]=function\(V\)[^\n]*\n([^\n]*)/g)]
     .map((m) => `${m[1]}:${m[2].slice(0, 24)}`).sort().join('|');
   assert(mapOf(one) !== mapOf(two), 'opcode->handler mapping is identical across builds');
@@ -421,13 +479,11 @@ test('empty input is rejected', () => {
   }
 });
 
-test('invalid options are rejected', () => {
-  try {
-    obfuscate('print(1)', { strings: 'bogus' });
-    throw new Error('expected rejection');
-  } catch (err) {
-    assert(err.name === 'ObfuscatorError', `unexpected error ${err.name}`);
-  }
+test('bogus option values are ignored, not honoured', () => {
+  const opts = normalizeOptions({ strings: 'bogus', vm: 'nonsense', junk: 9999 });
+  assert(opts.strings === MAX_OPTIONS.strings, 'bad value leaked through');
+  assert(opts.vm === MAX_OPTIONS.vm, 'bad value leaked through');
+  assert(opts.junk === MAX_OPTIONS.junk, 'bad value leaked through');
 });
 
 // ---------------------------------------------------------------------------

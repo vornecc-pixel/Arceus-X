@@ -186,11 +186,12 @@ This repo also ships a self-hosted **Lua / Luau obfuscator** (website + JSON API
 
 ```bash
 node src/server.js                        # website on http://localhost:3000
-node src/cli.js ARC3USX.lua -o build.lua --verify
+node src/cli.js ARC3USX.lua -o build.lua --verify   # no strength flags: always max
 ```
 
-- Scope-aware identifier renaming (globals are never touched)
-- Encrypted string payloads, hex numbers, optional dead-code blocks
+- Always-on maximum profile: code virtualization, full control-flow flattening,
+  encrypted string payloads, split constants, opaque guards, anti-debug
+- Scope-aware identifier renaming (globals are resolved indirectly, never renamed)
 - **Behavioural self-check**: original and obfuscated chunk are both executed and their output is compared
 - Top-level `return` is preserved, so a ModuleScript keeps working when obfuscated
 - Deploy configs for Docker, Render, Railway, Fly.io, nginx + systemd, plus a GitHub Actions build

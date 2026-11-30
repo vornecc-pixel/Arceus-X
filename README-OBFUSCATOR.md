@@ -3,7 +3,9 @@
 A self-hosted website + JSON API that protects Lua 5.1 and Luau source code
 (Roblox scripts included). Zero npm dependencies — only Node 18+.
 
-- **Web UI** — paste code, pick a protection level, copy or download the result
+- **One profile: maximum.** No strength menu, no flags. Every layer is always
+  on and the server refuses to weaken a build even if a client asks
+- **Web UI** — paste code, obfuscate, copy or download the result
 - **Code virtualization** — eligible blocks compile to a custom bytecode run by a
   bundled VM whose opcode/handler mapping is regenerated every build
 - **Control-flow flattening** — statement blocks become opaque dispatch loops
@@ -45,19 +47,31 @@ node test/run.js
 
 ---
 
-## Protection levels
+## The profile (always maximum)
 
-| Preset | What is on | Typical size | Notes |
-| --- | --- | --- | --- |
-| `light` | plain payload, hex numbers, renaming | ~1.1× | readable, fast to debug |
-| `balanced` | encrypted strings, split constants, CFF in some blocks | ~2.9× | good default for shipping |
-| `strong` *(default)* | full CFF, split constants, junk + opaque guards | ~2.9× | recommended |
-| `max` | strong + `_G` indirection + letter names | ~4.1× | slowest at runtime |
-| `virtual` | VM everywhere, minimal extra layers | ~3× | maximum opacity per byte |
+There is no strength selector on purpose: a weaker mode only exists to ship
+weaker output, and every switch is a way to accidentally turn a real protection
+off. `POST /api/obfuscate` accepts a seed and ignores everything else.
 
-Applied to the bundled 2,536-line `ARC3USX.lua`: ~90 KB of source becomes
-~245 KB (≈2.9×), ~88 blocks are flattened and ~3,600 constants are moved into
-the runtime table, in ~200 ms.
+| Layer | Setting | Effect |
+| --- | --- | --- |
+| Code virtualization | on | eligible blocks become bytecode for a bundled VM; opcode mapping rebuilt per build |
+| Control-flow flattening | full | remaining blocks become opaque dispatch loops |
+| String payload | encrypted | every literal moves into a hex payload with run-dependent keys |
+| Constants | split | integers rebuilt from scrambled runtime literals |
+| Globals | `_G` indirection | API names encrypted, resolved indirectly |
+| Opaque guards / dead code | 4 / 14 | never-true branches that break pattern matching |
+| Identifiers | letters | locals, parameters, loop variables renamed |
+| Anti-debug | on | aborts when a Lua debug hook is installed |
+| Wrapper | on | body inside one local function, no exposed top-level locals |
+| Banner | off | no "protected by" marker left behind |
+
+Measured on the bundled 2,536-line `ARC3USX.lua`: **90 KB → ~352 KB**, 780
+virtualized blocks, 10.7k VM instructions, ~4.1× size, ~200–300 ms build time.
+
+Want a lighter build for a per-frame hot path? That is a code-architecture
+decision, not a flag: keep the hot function small and outside the blocks you
+obfuscate, or ship two modules.
 
 ## How this compares to native protectors (Themida-class)
 
@@ -158,32 +172,16 @@ never in the client chunk.
 
 ## Options
 
-| Option | Values | Default | Notes |
-| --- | --- | --- | --- |
-| `strings` | `encrypted`, `table`, `keep` | `encrypted` | Encrypted = hex payload + runtime decoder |
-| `names` | `hex`, `readable`, `letters` | `hex` | Identifier naming scheme |
-| `numbers` | `hex`, `plain` | `hex` | Integers emitted as `0x…` |
-| `junk` | `0`–`200` | `0` | Never-true guarded blocks |
-| `wrapFunction` | boolean | `true` | Wrap the body in a local function. Automatically skipped when the chunk has a top-level `return` |
-| `globals` | boolean | `false` | Also alias reads of standard globals. Only safe when the chunk never uses `getfenv`/`setfenv` on itself |
-| `banner` | boolean | `false` | Prepend a comment |
-| `indent` | `spaces`, `tab` | `spaces` | Output indentation |
-| `seed` | string | random | Same seed ⇒ identical output |
-| `flatten` | `off`, `sequential`, `full` | `full` | Control-flow flattening |
-| `constants` | `off`, `split` | `split` | Runtime constant table |
-| `indirect` | `off`, `read` | `off` | Read globals through `_G[...]` |
-| `opaque` | `0`–`50` | `0` | Opaque integrity-style guards |
-| `selfDefend` | boolean | `false` | Abort when a debug hook is attached |
-| `vm` | `off`, `blocks` | `blocks` | Code virtualization |
+| Input | Values | Notes |
+| --- | --- | --- |
+| `seed` | any string | Optional. Same seed reproduces a byte-identical build; omit for a fresh one |
 
-Non-ASCII string literals are kept as-is in `encrypted` mode rather than risking
-a re-encoding bug; the report shows how many were kept.
-
----
+Everything else is fixed. Callers may send other keys; they are ignored, not
+honoured (`normalizeOptions` forces the maximum profile).
 
 ## JSON API
 
-Presets on the CLI: `node src/cli.js build.lua -p max -o out.lua --verify`.
+The CLI has no strength flags either: `node src/cli.js build.lua -o out.lua --verify --seed release-1`.
 
 ```bash
 curl -X POST http://localhost:3000/api/obfuscate \
@@ -218,7 +216,7 @@ degradations). `verification.match` is the behavioural result.
 | --- | --- |
 | `POST /api/obfuscate` | Obfuscate source. Errors: `422` syntax (with `line`/`column`/`snippet`), `400`, `401` (key), `413` (too large), `429` (rate limit) |
 | `GET /api/health` | Liveness, whether self-check is available, active limits, `authRequired` |
-| `GET /api/options` | Default options |
+| `GET /api/options` | The fixed profile plus which fields are configurable (`["seed"]`) |
 
 ### Automating a release
 

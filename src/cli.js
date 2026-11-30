@@ -3,7 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { obfuscateSafe, normalizeOptions, PRESETS } = require('./lua/engine');
+const { obfuscateSafe, normalizeOptions } = require('./lua/engine');
 const { LuaSyntaxError } = require('./lua/errors');
 const { compareExecution, luaAvailable } = require('./verify');
 
@@ -16,18 +16,12 @@ Usage:
 
 Options:
   -o, --out <file>        Write output to a file (default: stdout)
-  -p, --preset <name>     light | balanced | strong | max   (default: strong)
-      --strings <mode>    encrypted | table | keep      (default: encrypted)
-      --names <style>     hex | readable | letters      (default: hex)
-      --numbers <style>   hex | plain                   (default: hex)
-      --junk <n>          Dead-code blocks to inject     (default: 0)
       --seed <text>       Reproducible output            (default: random)
-      --indent <kind>     spaces | tab                   (default: spaces)
-      --vm <mode>         off | blocks                    (default: blocks)
-      --no-vm             Disable code virtualization
-      --no-wrap           Do not wrap the body in a function
-      --globals           Alias read-only standard globals
-      --banner            Prepend a banner comment
+
+Every protection is always on at maximum strength (virtualization, full
+control-flow flattening, encrypted strings, split constants, opaque guards,
+dead code, anti-debug). There are no strength flags to lower it.
+
       --verify            Execute both versions and compare stdout
       --stats             Print a JSON report to stderr
   -h, --help              Show this help
@@ -51,28 +45,7 @@ function parseArgs(argv) {
       case '-h': case '--help': console.log(HELP.trim()); process.exit(0); break;
       case '-v': case '--version': console.log(require('../package.json').version); process.exit(0); break;
       case '-o': case '--out': opts.out = next(); break;
-      case '--strings': opts.strings = next(); break;
-      case '--names': opts.names = next(); break;
-      case '--numbers': opts.numbers = next(); break;
-      case '--junk': opts.junk = Number(next()); break;
       case '--seed': opts.seed = next(); break;
-      case '--indent': opts.indent = next(); break;
-      case '-p': case '--preset': {
-        const preset = next();
-        if (!PRESETS[preset]) die(`unknown preset ${preset} (light|balanced|strong|max)`);
-        Object.assign(opts, PRESETS[preset]);
-        break;
-      }
-      case '--flatten': opts.flatten = next(); break;
-      case '--constants': opts.constants = next(); break;
-      case '--indirect': opts.indirect = next(); break;
-      case '--opaque': opts.opaque = Number(next()); break;
-      case '--vm': opts.vm = next(); break;
-      case '--no-vm': opts.vm = 'off'; break;
-      case '--self-defend': opts.selfDefend = true; break;
-      case '--no-wrap': opts.wrapFunction = false; break;
-      case '--globals': opts.globals = true; break;
-      case '--banner': opts.banner = true; break;
       case '--verify': opts.verify = true; break;
       case '--stats': opts.statsOnly = true; break;
       default:

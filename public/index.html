@@ -35,145 +35,57 @@
 <main>
   <section class="panel">
     <div class="panel-head">
-      <h2>Options</h2>
-      <button class="ghost" id="resetOptions" type="button">Reset</button>
+      <h2>Protection — maximum, always</h2>
+      <div class="head-actions">
+        <span class="badge good">locked</span>
+        <button class="ghost" id="resetOptions" type="button">Reset</button>
+      </div>
     </div>
 
-    <div class="presets" role="group" aria-label="Protection level">
-      <button class="preset" data-preset="light" type="button">
-        <b>Light</b><small>fast, readable output</small>
-      </button>
-      <button class="preset" data-preset="balanced" type="button">
-        <b>Balanced</b><small>encrypted strings + some CFF</small>
-      </button>
-      <button class="preset active" data-preset="strong" type="button">
-        <b>Strong</b><small>full flattening, split constants</small>
-      </button>
-      <button class="preset" data-preset="max" type="button">
-        <b>Max</b><small>everything on</small>
-      </button>
-      <button class="preset" data-preset="virtual" type="button">
-        <b>Virtual</b><small>VM-first, minimal size</small>
-      </button>
-    </div>
+    <ul class="locked-list">
+      <li><b>Code virtualization</b><span>bytecode VM, opcode mapping regenerated every build</span></li>
+      <li><b>Control-flow flattening</b><span>full — opaque dispatch loops</span></li>
+      <li><b>Encrypted strings</b><span>hex payload, run-dependent keys</span></li>
+      <li><b>Split constants</b><span>integers rebuilt from scrambled literals</span></li>
+      <li><b>Globals via _G</b><span>calls and reads resolved indirectly</span></li>
+      <li><b>Opaque guards</b><span>4 integrity-style checks per build</span></li>
+      <li><b>Dead-code blocks</b><span>14 injected per build</span></li>
+      <li><b>Letter identifiers</b><span>locals, parameters and loop variables</span></li>
+      <li><b>Anti-debug guard</b><span>aborts when a debug hook is attached</span></li>
+      <li><b>Function wrapper</b><span>no top-level locals exposed</span></li>
+    </ul>
+
+    <p class="muted">There is no strength selector on purpose: a weaker mode only
+      exists to ship weaker output. Every build is compiled and executed by a real
+      Lua interpreter before you get it.</p>
 
     <div class="options">
       <label class="field">
-        <span>Control-flow flattening</span>
-        <select id="optFlatten">
-          <option value="off">Off</option>
-          <option value="sequential">Loops only</option>
-          <option value="full" selected>Full (dispatch loop)</option>
-        </select>
+        <span>Seed (optional — same seed reproduces a build)</span>
+        <input type="text" id="optSeed" placeholder="random each build" autocomplete="off" spellcheck="false">
       </label>
+    </div>
 
-      <label class="field">
-        <span>Code virtualization</span>
-        <select id="optVm">
-          <option value="off">Off (native Lua)</option>
-          <option value="blocks" selected>On (custom bytecode VM)</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>Constants</span>
-        <select id="optConstants">
-          <option value="off">Literal</option>
-          <option value="split" selected>Split (runtime table)</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>Globals</span>
-        <select id="optIndirect">
-          <option value="off" selected>Direct</option>
-          <option value="read">Through _G table</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>String protection</span>
-        <select id="optStrings">
-          <option value="encrypted" selected>Encrypted payload (recommended)</option>
-          <option value="table">Plain payload table</option>
-          <option value="keep">Leave strings as-is</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>Identifier style</span>
-        <select id="optNames">
-          <option value="hex" selected>_0x0001 (hex)</option>
-          <option value="readable">_a1, _b2 (base36)</option>
-          <option value="letters">_aaaa (letters)</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>Numbers</span>
-        <select id="optNumbers">
-          <option value="hex" selected>Hex where possible</option>
-          <option value="plain">Plain decimal</option>
-        </select>
-      </label>
-
-      <label class="field">
-        <span>Dead-code blocks <b id="junkVal">6</b></span>
-        <input type="range" id="optJunk" min="0" max="50" step="1" value="6">
-      </label>
-
-      <label class="field">
-        <span>Opaque guards <b id="opaqueVal">2</b></span>
-        <input type="range" id="optOpaque" min="0" max="20" step="1" value="2">
-      </label>
-
-      <label class="field">
-        <span>Seed (reproducible builds)</span>
-        <input type="text" id="optSeed" placeholder="random each run" autocomplete="off" spellcheck="false">
-      </label>
-
-      <label class="field">
-        <span>Indentation</span>
-        <select id="optIndent">
-          <option value="spaces" selected>2 spaces</option>
-          <option value="tab">Tabs</option>
-        </select>
-      </label>
-
+    <div class="switches">
+      <label class="switch"><input type="checkbox" id="optVerify" checked><span>Self-verify by executing</span></label>
       <label class="field" id="apiKeyRow" hidden>
         <span>API key (required by this server)</span>
         <input type="password" id="apiKey" placeholder="paste the shared key" autocomplete="off">
       </label>
     </div>
 
-    <div class="switches">
-      <label class="switch"><input type="checkbox" id="optWrap" checked><span>Wrap in function</span></label>
-      <label class="switch"><input type="checkbox" id="optGlobals"><span>Alias globals</span></label>
-      <label class="switch"><input type="checkbox" id="optVerify" checked><span>Self-verify by executing</span></label>
-      <label class="switch"><input type="checkbox" id="optBanner"><span>Add banner</span></label>
-      <label class="switch" title="Refuses to run while a debug hook is installed">
-        <input type="checkbox" id="optSelfDefend"><span>Anti-debug guard</span>
-      </label>
-    </div>
-
     <details class="notes">
-      <summary>What each option does</summary>
+      <summary>What each layer does</summary>
       <ul>
-        <li><b>Code virtualization</b> — eligible statement runs are compiled into a custom bytecode executed by a bundled VM. The opcode → handler mapping is generated per build, so a table built from one build is useless against the next. This is the strongest transform here: the logic inside those blocks no longer exists as Lua statements at all.</li>
-        <li><b>Control-flow flattening</b> — a block of statements becomes a `while` dispatch loop with opaque case numbers, so the original order and structure are gone from the file. Blocks containing `break`, `return`, `goto` or closures are left alone automatically (Lua&nbsp;5.1 `break` is not goto-based, so moving it would change behaviour).</li>
-        <li><b>Split constants</b> — integers move into a runtime table built from scrambled literals (`__n[17]=0x1f3c-0x1e0a`), so `x*4096` no longer appears as a pattern.</li>
-        <li><b>Globals via _G</b> — reads of standard globals become `_G["print"]` lookups through the encrypted payload.</li>
-        <li><b>Opaque guards</b> — never-true branches that look like integrity checks.</li>
-        <li><b>Anti-debug guard</b> — aborts when a Lua debug hook is attached (a step-debugger).</li>
-        <li><b>Encrypted payload</b> — every string literal is moved into a hex-encoded table with an index-dependent XOR/caesar key and decoded at load time. Strings are no longer readable in the file.</li>
-        <li><b>Identifier style</b> — local variables, parameters and loop variables are renamed after a full scope analysis. Globals are never renamed, so <code>print</code>, <code>game</code>, <code>GetService</code>… keep working.</li>
-        <li><b>Hex numbers</b> — integer literals are emitted as <code>0x</code> hex where Lua parses them identically.</li>
-        <li><b>Dead-code blocks</b> — add never-true guarded blocks to break simple pattern matching.</li>
-        <li><b>Seed</b> — leave empty for a fresh random seed per run; set it for byte-identical output.</li>
-        <li><b>Wrap in function</b> — puts the body in a local function so top-level locals are not reachable from the loader. Skipped automatically when the chunk has a top-level <code>return</code> (modules).</li>
-        <li><b>Alias globals</b> — optionally rewrites reads of standard globals to renamed locals. Only enable when you know the chunk has no dynamic <code>getfenv</code> usage.</li>
-        <li><b>Self-verify</b> — the server executes the original and the obfuscated chunk in a sandboxed interpreter and compares stdout. This is a behavioural check, not a formal proof.</li>
-        <li><b>Fail-safe ladder</b> — before returning anything, the server compiles the result with a real Lua interpreter. If a pass ever produced something uncompilable, it retries with progressively safer settings and tells you which level was used. You never receive broken code.</li>
+        <li><b>Code virtualization</b> — eligible statement runs are compiled into a custom bytecode executed by a bundled VM. The opcode → handler mapping is generated per build, so a table recovered from one script is useless against the next. The strongest transform here: that logic no longer exists as Lua statements at all.</li>
+        <li><b>Control-flow flattening</b> — everything the VM cannot take becomes a `while` dispatch loop with opaque case numbers. Blocks containing `break`/`return`/`goto`/closures are left native, because moving them would change behaviour.</li>
+        <li><b>Encrypted strings</b> — every literal moves into a hex payload with an index- and run-dependent key, decoded at load time.</li>
+        <li><b>Split constants</b> — integers live in a runtime table built from scrambled literals, so `x*4096` never appears verbatim.</li>
+        <li><b>Globals via _G</b> — global reads become `_G["print"]` lookups through the encrypted payload, hiding which APIs the script touches.</li>
+        <li><b>Opaque guards / dead code</b> — never-true branches that look like integrity checks, breaking simple pattern matching.</li>
+        <li><b>Anti-debug</b> — aborts when a Lua debug hook is installed. Run the output and re-run with self-verify off if a tool hooks the VM.</li>
+        <li><b>Fail-safe</b> — the build is compiled (and optionally executed) before delivery; if a pass ever produced something invalid, the engine degrades that pass instead of handing you broken code.</li>
+        <li><b>Seed</b> — the only input. Leave it empty for a fresh build every time.</li>
       </ul>
     </details>
   </section>

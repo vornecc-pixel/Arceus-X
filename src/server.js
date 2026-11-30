@@ -192,7 +192,9 @@ async function handleObfuscate(req, res) {
   const started = process.hrtime.bigint();
   let result;
   try {
-    result = obfuscateSafe(source, payload.options || {});
+    // Only the seed is user-controlled; every protection level is fixed at
+    // maximum by the engine, so a client cannot request a weaker build.
+    result = obfuscateSafe(source, { seed: (payload.options || {}).seed });
   } catch (err) {
     if (err instanceof LuaSyntaxError) {
       sendJson(res, 422, {
@@ -261,8 +263,14 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/options') {
-    const { DEFAULT_OPTIONS } = require('./lua/engine');
-    sendJson(res, 200, { defaults: DEFAULT_OPTIONS, luaVerification: luaAvailable() }, req);
+    // There are no options to choose: this reports the fixed profile.
+    const { MAX_OPTIONS } = require('./lua/engine');
+    sendJson(res, 200, {
+      profile: 'max',
+      fixed: MAX_OPTIONS,
+      configurable: ['seed'],
+      luaVerification: luaAvailable(),
+    }, req);
     return;
   }
   if (req.method === 'GET' || req.method === 'HEAD') {

@@ -1,6 +1,10 @@
 'use strict';
 
 // ARC3USX Obfuscator — front-end (no build step, no dependencies).
+//
+// Protection is fixed at maximum by the server. The only things this page
+// sends are the source, an optional seed, and whether to run the behavioural
+// self-check.
 
 const $ = (id) => document.getElementById(id);
 
@@ -24,12 +28,10 @@ const els = {
   verifyLog: $('verifyLog'),
   verifyBadge: $('verifyBadge'),
   alert: $('alert'),
-  junkVal: $('junkVal'),
-  optJunk: $('optJunk'),
-  opaqueVal: $('opaqueVal'),
-  optOpaque: $('optOpaque'),
   hint: $('hint'),
   ladderNote: $('ladderNote'),
+  optSeed: $('optSeed'),
+  optVerify: $('optVerify'),
 };
 
 const SAMPLE = `-- ARC3USX example: what an obfuscated chunk looks like
@@ -63,10 +65,6 @@ function bytes(n) {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
-function setText(el, text) {
-  el.textContent = text;
-}
-
 function showAlert(message, where) {
   els.alert.hidden = false;
   els.alert.textContent = message;
@@ -84,91 +82,25 @@ function clearAlert() {
   els.alert.textContent = '';
 }
 
-function optionState() {
-  return {
-    strings: $('optStrings').value,
-    names: $('optNames').value,
-    numbers: $('optNumbers').value,
-    junk: Number($('optJunk').value),
-    seed: $('optSeed').value.trim(),
-    indent: $('optIndent').value,
-    wrapFunction: $('optWrap').checked,
-    globals: $('optGlobals').checked,
-    banner: $('optBanner').checked,
-    flatten: $('optFlatten').value,
-    constants: $('optConstants').value,
-    indirect: $('optIndirect').value,
-    opaque: Number($('optOpaque').value),
-    selfDefend: $('optSelfDefend').checked,
-    vm: $('optVm').value,
-  };
-}
-
-// Protection presets mirror src/lua/engine.js PRESETS.
-const PRESETS = {
-  light: { strings: 'table', names: 'hex', numbers: 'hex', flatten: 'off', constants: 'off', junk: 0, opaque: 0, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'off' },
-  balanced: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'off' },
-  strong: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'full', constants: 'split', junk: 6, opaque: 2, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'blocks' },
-  max: { strings: 'encrypted', names: 'letters', numbers: 'hex', flatten: 'full', constants: 'split', junk: 14, opaque: 4, wrapFunction: true, globals: false, indirect: 'read', selfDefend: false, vm: 'blocks' },
-  virtual: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'off', constants: 'split', junk: 0, opaque: 0, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'blocks' },
-};
-
-function applyPreset(name) {
-  const preset = PRESETS[name];
-  if (!preset) return;
-  $('optStrings').value = preset.strings;
-  $('optNames').value = preset.names;
-  $('optNumbers').value = preset.numbers;
-  $('optFlatten').value = preset.flatten;
-  $('optConstants').value = preset.constants;
-  $('optIndirect').value = preset.indirect;
-  $('optVm').value = preset.vm;
-  $('optWrap').checked = preset.wrapFunction;
-  $('optGlobals').checked = preset.globals;
-  $('optSelfDefend').checked = preset.selfDefend;
-  $('optJunk').value = preset.junk;
-  $('optOpaque').value = preset.opaque;
-  els.junkVal.textContent = preset.junk;
-  els.opaqueVal.textContent = preset.opaque;
-  markPreset(name);
-  syncHash();
-}
-
-function markPreset(name) {
-  for (const btn of document.querySelectorAll('.preset')) {
-    btn.classList.toggle('active', btn.dataset.preset === name);
-  }
-}
-
-function readOptionsFromHash() {
-  // Options are mirrored into the URL hash so a setup can be shared.
-  if (!location.hash.startsWith('#o=')) return;
-  try {
-    const cfg = JSON.parse(decodeURIComponent(location.hash.slice(3)));
-    if (cfg.strings) $('optStrings').value = cfg.strings;
-    if (cfg.names) $('optNames').value = cfg.names;
-    if (cfg.numbers) $('optNumbers').value = cfg.numbers;
-    if (typeof cfg.junk === 'number') $('optJunk').value = cfg.junk;
-    if (typeof cfg.seed === 'string') $('optSeed').value = cfg.seed;
-    if (cfg.indent) $('optIndent').value = cfg.indent;
-    if (typeof cfg.wrapFunction === 'boolean') $('optWrap').checked = cfg.wrapFunction;
-    if (typeof cfg.globals === 'boolean') $('optGlobals').checked = cfg.globals;
-    if (typeof cfg.banner === 'boolean') $('optBanner').checked = cfg.banner;
-    if (typeof cfg.verify === 'boolean') $('optVerify').checked = cfg.verify;
-    if (cfg.flatten) $('optFlatten').value = cfg.flatten;
-    if (cfg.constants) $('optConstants').value = cfg.constants;
-    if (cfg.indirect) $('optIndirect').value = cfg.indirect;
-    if (cfg.vm) $('optVm').value = cfg.vm;
-    if (typeof cfg.opaque === 'number') { $('optOpaque').value = cfg.opaque; }
-    if (typeof cfg.selfDefend === 'boolean') $('optSelfDefend').checked = cfg.selfDefend;
-  } catch {
-    /* ignore malformed hash */
-  }
+/** The only reproducible input: an optional build seed. */
+function requestOptions() {
+  return { seed: els.optSeed.value.trim() };
 }
 
 function syncHash() {
-  const cfg = { ...optionState(), verify: $('optVerify').checked };
+  const cfg = { seed: els.optSeed.value.trim(), verify: els.optVerify.checked };
   history.replaceState(null, '', `#o=${encodeURIComponent(JSON.stringify(cfg))}`);
+}
+
+function readOptionsFromHash() {
+  if (!location.hash.startsWith('#o=')) return;
+  try {
+    const cfg = JSON.parse(decodeURIComponent(location.hash.slice(3)));
+    if (typeof cfg.seed === 'string') els.optSeed.value = cfg.seed;
+    if (typeof cfg.verify === 'boolean') els.optVerify.checked = cfg.verify;
+  } catch {
+    /* ignore malformed hash */
+  }
 }
 
 // ---- health ----------------------------------------------------------------
@@ -180,11 +112,10 @@ async function checkHealth() {
     const data = await res.json();
     els.statusDot.className = 'dot ok';
     els.statusText.textContent = data.luaVerification ? 'online · self-check on' : 'online · self-check off';
-    // Only show the key field when the server actually requires a key.
-    if (els.apiKeyRow) els.apiKeyRow.hidden = !data.authRequired;
     els.status.title = data.luaVerification
-      ? 'A local Lua interpreter is available, so output can be behaviourally verified.'
-      : 'No local Lua interpreter (install python3 + lupa to enable behavioural self-checks).';
+      ? 'A local Lua interpreter is available, so every build is compiled and executed before delivery.'
+      : 'No local Lua interpreter (install python3 + lupa) — builds are still compiled-checked by the engine.';
+    if (els.apiKeyRow) els.apiKeyRow.hidden = !data.authRequired;
   } catch {
     els.statusDot.className = 'dot bad';
     els.statusText.textContent = 'server unreachable';
@@ -207,7 +138,7 @@ async function run() {
   busy = true;
   els.run.classList.add('busy');
   els.run.disabled = true;
-  setText(els.run.querySelector('.label'), 'Working…');
+  els.run.querySelector('.label').textContent = 'Working…';
 
   try {
     const headers = { 'Content-Type': 'application/json' };
@@ -219,15 +150,17 @@ async function run() {
       headers,
       body: JSON.stringify({
         code,
-        options: optionState(),
-        verify: $('optVerify').checked,
+        options: requestOptions(),
+        verify: els.optVerify.checked,
       }),
     });
 
     const data = await res.json();
     if (!res.ok) {
       if (res.status === 401 && els.apiKeyRow) els.apiKeyRow.hidden = false;
-      const where = data.line ? `line ${data.line}, column ${data.column}${data.snippet ? ` — ${data.snippet}` : ''}` : '';
+      const where = data.line
+        ? `line ${data.line}, column ${data.column}${data.snippet ? ` — ${data.snippet}` : ''}`
+        : '';
       showAlert(data.error || `Request failed (${res.status})`, where);
       return;
     }
@@ -245,22 +178,21 @@ async function run() {
     busy = false;
     els.run.classList.remove('busy');
     els.run.disabled = false;
-    setText(els.run.querySelector('.label'), 'Obfuscate');
+    els.run.querySelector('.label').textContent = 'Obfuscate';
   }
 }
 
 function renderLadder(attempts, stats) {
   const note = els.ladderNote;
   if (!attempts || attempts.length === 0) { note.hidden = true; return; }
+  note.hidden = false;
   if (attempts.length === 1) {
-    note.hidden = false;
     note.textContent = stats.validated === false
       ? 'Compile check unavailable (no Lua interpreter on the server) — output was not validated.'
       : 'Compiled and validated with a real Lua interpreter before being returned.';
     return;
   }
-  note.hidden = false;
-  note.textContent = `Protection was reduced until the output compiled: ${attempts.join(' → ')}`;
+  note.textContent = `A pass misbehaved and was reduced until the output validated: ${attempts.join(' → ')}`;
 }
 
 function renderStats(stats, verification) {
@@ -270,12 +202,11 @@ function renderStats(stats, verification) {
   const rows = [
     ['Input', bytes(stats.inputBytes), ''],
     ['Output', bytes(stats.outputBytes), `${stats.ratio}×`],
-    ['Local variables renamed', String(stats.localsRenamed), ''],
     ['Blocks virtualized', String(stats.virtualizedBlocks || 0), `${stats.vmInstructions || 0} VM ops`],
     ['Blocks flattened', String(stats.flattenedBlocks || 0), 'CFF'],
     ['Constants split', String(stats.constantsStored || 0), ''],
-    ['Strings in payload', String(stats.stringsInPayload), stats.stringsSkipped ? `${stats.stringsSkipped} kept` : ''],
-    ['Globals left intact', String(stats.globalsUsed), ''],
+    ['Strings encrypted', String(stats.stringsInPayload), stats.stringsSkipped ? `${stats.stringsSkipped} kept` : ''],
+    ['Locals renamed', String(stats.localsRenamed), ''],
     ['Time', `${stats.elapsedMs} ms`, ''],
     ['Seed', stats.seed, ''],
     ['SHA-256', `${stats.sha256.slice(0, 16)}…`, 'of output'],
@@ -299,7 +230,6 @@ function renderStats(stats, verification) {
     els.statGrid.appendChild(div);
   }
 
-  // Verification badge + log
   const badge = els.verifyBadge;
   badge.hidden = false;
   if (!verification) {
@@ -323,7 +253,7 @@ function renderStats(stats, verification) {
   }
   els.verifyLog.hidden = false;
   els.verifyLog.textContent = [
-    'Verified by executing both versions in a sandboxed interpreter and diffing stdout.',
+    'Both versions were executed in a sandboxed interpreter and their stdout diffed.',
     '',
     'original stdout:',
     verification.stdoutOriginal || '(no output)',
@@ -405,44 +335,15 @@ els.clearInput.addEventListener('click', () => {
   clearAlert();
 });
 els.resetOptions.addEventListener('click', () => {
-  $('optStrings').value = 'encrypted';
-  $('optNames').value = 'hex';
-  $('optNumbers').value = 'hex';
-  $('optJunk').value = 0;
-  $('optSeed').value = '';
-  $('optIndent').value = 'spaces';
-  $('optWrap').checked = true;
-  $('optGlobals').checked = false;
-  $('optVerify').checked = true;
-  $('optBanner').checked = false;
-  els.junkVal.textContent = '6';
-  els.optJunk.value = 6;
-  els.opaqueVal.textContent = '2';
-  els.optOpaque.value = 2;
-  applyPreset('strong');
+  els.optSeed.value = '';
+  els.optVerify.checked = true;
   syncHash();
 });
-els.optJunk.addEventListener('input', () => {
-  els.junkVal.textContent = els.optJunk.value;
-});
-for (const el of document.querySelectorAll('select, input[type="checkbox"], input[type="text"]')) {
-  el.addEventListener('change', syncHash);
-}
-for (const btn of document.querySelectorAll('.preset')) {
-  btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
-}
+els.optSeed.addEventListener('change', syncHash);
+els.optVerify.addEventListener('change', syncHash);
 
 // ---- boot ------------------------------------------------------------------
 readOptionsFromHash();
-els.junkVal.textContent = els.optJunk.value;
-els.opaqueVal.textContent = els.optOpaque.value;
-for (const el of [els.optJunk, els.optOpaque]) {
-  el.addEventListener('input', () => {
-    markPreset(null);
-    els.junkVal.textContent = els.optJunk.value;
-    els.opaqueVal.textContent = els.optOpaque.value;
-  });
-}
 updateInCounter();
 checkHealth();
 setInterval(checkHealth, 30000);

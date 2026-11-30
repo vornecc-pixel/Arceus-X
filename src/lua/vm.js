@@ -669,9 +669,21 @@ function virtualizeBlock(statements, deps, limits) {
   lines.push(`local ${constName}={${constants.join(',')}}`);
   lines.push(`local ${codeName}={${bytecode.join(',')}}`);
   const call = `__vm(${regName},${constName},${codeName})`;
-  lines.push(compiler.returns ? `return ${call}` : call);
-  for (const s of compiler.syncOut) {
-    lines.push(`${bindingName(s.binding)}=${regName}[${s.reg}]`);
+  if (compiler.returns) {
+    // Order matters: run the program, copy captured locals back out, THEN
+    // return. Syncing before the call would copy stale values, and a `return`
+    // before the sync would make the sync unreachable.
+    const resultName = deps.fresh('v');
+    lines.push(`local ${resultName}=${call}`);
+    for (const s of compiler.syncOut) {
+      lines.push(`${bindingName(s.binding)}=${regName}[${s.reg}]`);
+    }
+    lines.push(`return ${resultName}`);
+  } else {
+    lines.push(call);
+    for (const s of compiler.syncOut) {
+      lines.push(`${bindingName(s.binding)}=${regName}[${s.reg}]`);
+    }
   }
   lines.push('end');
 
