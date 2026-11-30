@@ -48,13 +48,21 @@ Obfuscate a file from the terminal:
 node src/cli.js ARC3USX.lua -o build/ARC3USX.lua --verify
 ```
 
-Run the test suite (34 tests, including behavioural equivalence):
+Run the test suite (52 tests, including behavioural equivalence):
 
 ```bash
 node test/run.js
 ```
 
 ---
+
+Optional UI smoke test (needs jsdom and a running server):
+
+```bash
+npm i --no-save jsdom
+node test/ui/smoke.js           # drives the real page against the real server
+STALE=1 node test/ui/smoke.js   # simulates a cached old index.html
+```
 
 ## The profile (always maximum)
 

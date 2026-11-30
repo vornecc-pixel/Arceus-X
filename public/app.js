@@ -8,6 +8,10 @@
 
 const $ = (id) => document.getElementById(id);
 
+// Version marker: if this file is ever paired with an older index.html, fail
+// with an explanation instead of a null-property crash.
+const APP_VERSION = 3;
+
 const els = {
   input: $('input'),
   output: $('output'),
@@ -64,6 +68,7 @@ function bytes(n) {
 }
 
 function showAlert(message, where) {
+  if (!els.alert) { console.error(message, where || ''); return; }
   els.alert.hidden = false;
   els.alert.textContent = message;
   if (where) {
@@ -72,7 +77,9 @@ function showAlert(message, where) {
     span.textContent = where;
     els.alert.appendChild(span);
   }
-  els.alert.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (typeof els.alert.scrollIntoView === 'function') {
+    els.alert.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
 }
 
 function clearAlert() {
@@ -82,11 +89,15 @@ function clearAlert() {
 
 /** The only reproducible input: an optional build seed. */
 function requestOptions() {
-  return { seed: els.optSeed.value.trim() };
+  const seed = els.optSeed ? els.optSeed.value.trim() : '';
+  return seed ? { seed } : {};
 }
 
 function syncHash() {
-  const cfg = { seed: els.optSeed.value.trim(), verify: els.optVerify.checked };
+  const cfg = {
+    seed: els.optSeed ? els.optSeed.value.trim() : '',
+    verify: els.optVerify ? els.optVerify.checked : true,
+  };
   history.replaceState(null, '', `#o=${encodeURIComponent(JSON.stringify(cfg))}`);
 }
 
@@ -94,8 +105,8 @@ function readOptionsFromHash() {
   if (!location.hash.startsWith('#o=')) return;
   try {
     const cfg = JSON.parse(decodeURIComponent(location.hash.slice(3)));
-    if (typeof cfg.seed === 'string') els.optSeed.value = cfg.seed;
-    if (typeof cfg.verify === 'boolean') els.optVerify.checked = cfg.verify;
+    if (typeof cfg.seed === 'string' && els.optSeed) els.optSeed.value = cfg.seed;
+    if (typeof cfg.verify === 'boolean' && els.optVerify) els.optVerify.checked = cfg.verify;
   } catch {
     /* ignore malformed hash */
   }
@@ -123,6 +134,10 @@ async function checkHealth() {
 
 async function run() {
   if (busy) return;
+  if (!els.input || !els.optSeed) {
+    showAlert('This page is out of date — reload with Ctrl+Shift+R (or Cmd+Shift+R).');
+    return;
+  }
   const code = els.input.value;
   clearAlert();
 
@@ -135,7 +150,8 @@ async function run() {
   busy = true;
   els.run.classList.add('busy');
   els.run.disabled = true;
-  els.run.querySelector('.label').textContent = 'Working…';
+  const label = els.run.querySelector('.label');
+  if (label) label.textContent = 'Working…';
 
   try {
     const headers = { 'Content-Type': 'application/json' };
@@ -167,12 +183,19 @@ async function run() {
     renderStats(data.stats, data.verification);
     renderLadder(data.attempts, data.stats);
   } catch (err) {
-    showAlert(`Network error: ${err.message}`);
+    // Distinguish "the request never reached the server" from a bug on the page.
+    if (err instanceof TypeError && /fetch|network/i.test(err.message)) {
+      showAlert('Could not reach the server. Is it still running?');
+    } else {
+      showAlert(`Unexpected error: ${err.message}. Reload with Ctrl+Shift+R if this repeats.`);
+    }
+    console.error(err);
   } finally {
     busy = false;
     els.run.classList.remove('busy');
     els.run.disabled = false;
-    els.run.querySelector('.label').textContent = 'Obfuscate';
+    const label = els.run.querySelector('.label');
+    if (label) label.textContent = 'Obfuscate';
   }
 }
 
@@ -289,8 +312,11 @@ function updateInCounter() {
   els.inCounter.textContent = bytes(new Blob([els.input.value]).size);
 }
 
-els.input.addEventListener('input', updateInCounter);
-els.input.addEventListener('keydown', (e) => {
+// Guard every binding: a stale index.html must degrade, not throw.
+const on = (el, ev, fn) => { if (el) el.addEventListener(ev, fn); };
+
+on(els.input, 'input', updateInCounter);
+on(els.input, 'keydown', (e) => {
   if (e.key === 'Tab') {
     e.preventDefault();
     const { selectionStart: s, selectionEnd: en, value } = els.input;
@@ -307,16 +333,16 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-els.run.addEventListener('click', run);
-els.copyOut.addEventListener('click', copyOutput);
-els.downloadOut.addEventListener('click', downloadOutput);
-els.loadSample.addEventListener('click', () => {
+on(els.run, 'click', run);
+on(els.copyOut, 'click', copyOutput);
+on(els.downloadOut, 'click', downloadOutput);
+on(els.loadSample, 'click', () => {
   els.input.value = SAMPLE;
   updateInCounter();
   clearAlert();
   els.input.focus();
 });
-els.clearInput.addEventListener('click', () => {
+on(els.clearInput, 'click', () => {
   els.input.value = '';
   els.output.innerHTML = '<span class="placeholder">Obfuscated output appears here.</span>';
   els.outCounter.textContent = '0 B';
@@ -328,13 +354,13 @@ els.clearInput.addEventListener('click', () => {
   updateInCounter();
   clearAlert();
 });
-els.resetOptions.addEventListener('click', () => {
+on(els.resetOptions, 'click', () => {
   els.optSeed.value = '';
   els.optVerify.checked = true;
   syncHash();
 });
-els.optSeed.addEventListener('change', syncHash);
-els.optVerify.addEventListener('change', syncHash);
+on(els.optSeed, 'change', syncHash);
+on(els.optVerify, 'change', syncHash);
 
 // ---- boot ------------------------------------------------------------------
 readOptionsFromHash();

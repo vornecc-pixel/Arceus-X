@@ -3,6 +3,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { obfuscateSafe } = require('./lua/engine');
 const { LuaSyntaxError, ObfuscatorError } = require('./lua/errors');
 const { compareExecution, luaAvailable } = require('./verify');
@@ -117,6 +118,37 @@ const SECURITY_HEADERS = {
   ].join('; '),
 };
 
+/**
+ * Fingerprint of the front-end assets. It is appended to the script/style URLs
+ * inside index.html, so a browser can never pair a cached index.html with a
+ * mismatched app.js (which is exactly how a "Cannot read properties of null"
+ * error reaches the user after a deploy).
+ */
+const ASSET_FILES = ['app.js', 'styles.css'];
+let assetStamp = { key: '', value: '' };
+
+function publicAssetStamp() {
+  // Hash the contents (not mtime) so a redeploy without changes does not bust
+  // caches, and any real change always does.
+  const hash = crypto.createHash('sha256');
+  for (const name of ASSET_FILES) {
+    try {
+      hash.update(name).update(fs.readFileSync(path.join(PUBLIC_DIR, name)));
+    } catch {
+      hash.update(`${name}:missing`);
+    }
+  }
+  return hash.digest('hex').slice(0, 12);
+}
+
+/** Rewrites asset URLs in index.html to carry the current version stamp. */
+function stampHtml(html) {
+  const v = publicAssetStamp();
+  return html
+    .replace(/href="(\/?)styles\.css"/g, `href="$1styles.css?v=${v}"`)
+    .replace(/src="(\/?)app\.js"/g, `src="$1app.js?v=${v}"`);
+}
+
 function serveStatic(req, res, pathname) {
   const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
   const resolved = path.resolve(PUBLIC_DIR, rel);
@@ -130,19 +162,26 @@ function serveStatic(req, res, pathname) {
       // Single-page app fallback.
       fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (err2, html) => {
         if (err2) { sendJson(res, 404, { error: 'Not found' }, req); return; }
-        res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': MIME['.html'] });
-        res.end(html);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': MIME['.html'],
+          'Cache-Control': 'no-store',
+        });
+        res.end(stampHtml(html.toString('utf8')));
       });
       return;
     }
     const ext = path.extname(resolved).toLowerCase();
-    const cache = ext === '.html' ? 'no-cache' : 'public, max-age=3600';
+    // The HTML is never cached, so it always carries the current asset stamp.
+    // Assets are immutable per stamp: a new deploy changes the URL, so a stale
+    // pair of files is impossible.
+    const cache = ext === '.html' ? 'no-store' : 'public, max-age=31536000, immutable';
     res.writeHead(200, {
       ...SECURITY_HEADERS,
       'Content-Type': MIME[ext] || 'application/octet-stream',
       'Cache-Control': cache,
     });
-    res.end(data);
+    res.end(ext === '.html' ? stampHtml(data.toString('utf8')) : data);
   });
 }
 

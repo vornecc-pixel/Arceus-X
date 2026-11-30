@@ -14,7 +14,9 @@
     "test": "node test/run.js",
     "obfuscate": "node src/cli.js",
     "serve": "./start.sh",
-    "check": "node test/run.js"
+    "check": "node test/run.js",
+    "test:ui": "node test/ui/smoke.js",
+    "test:ui:stale": "STALE=1 node test/ui/smoke.js"
   },
   "license": "MIT"
 }
