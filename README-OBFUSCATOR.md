@@ -64,6 +64,19 @@ node test/ui/smoke.js           # drives the real page against the real server
 STALE=1 node test/ui/smoke.js   # simulates a cached old index.html
 ```
 
+### Copying the output
+
+Three ways, because clipboard access is not guaranteed (`navigator.clipboard`
+needs a secure context and is often blocked inside an iframe):
+
+1. **Copy** button — uses the Clipboard API, falls back to a hidden
+   `textarea` + `execCommand`, which works over plain `http://`
+2. **Select all** then Ctrl+C — always works, no permissions involved
+3. **Ctrl/Cmd+Shift+C** anywhere on the page
+
+If the browser blocks both clipboard paths, the output is selected for you and
+the page says so — one keystroke finishes the job. **Download** always works.
+
 ## The profile (always maximum)
 
 There is no strength selector on purpose: a weaker mode only exists to ship

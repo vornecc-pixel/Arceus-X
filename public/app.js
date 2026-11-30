@@ -17,6 +17,8 @@ const els = {
   output: $('output'),
   run: $('run'),
   copyOut: $('copyOut'),
+  selectOut: $('selectOut'),
+  copyHint: $('copyHint'),
   downloadOut: $('downloadOut'),
   clearInput: $('clearInput'),
   loadSample: $('loadSample'),
@@ -179,6 +181,7 @@ async function run() {
     els.output.textContent = data.code;
     els.outCounter.textContent = bytes(data.stats.outputBytes);
     els.copyOut.disabled = false;
+    els.selectOut.disabled = false;
     els.downloadOut.disabled = false;
     renderStats(data.stats, data.verification);
     renderLadder(data.attempts, data.stats);
@@ -282,15 +285,84 @@ function renderStats(stats, verification) {
 
 // ---- output actions --------------------------------------------------------
 
-async function copyOutput() {
-  if (!lastResult) return;
-  try {
-    await navigator.clipboard.writeText(lastResult.code);
-    els.copyOut.textContent = 'Copied';
-    setTimeout(() => { els.copyOut.textContent = 'Copy'; }, 1400);
-  } catch {
-    showAlert('Clipboard blocked by the browser. Select the output and copy manually.');
+/**
+ * Copies text with three escalating strategies, because `navigator.clipboard`
+ * needs a secure context and permission — it is unavailable on plain http://,
+ * and blocked inside cross-origin iframes (which is exactly how the preview
+ * runs). Strategy 2 works in both cases.
+ */
+async function writeClipboard(text) {
+  // 1. Async Clipboard API — best when allowed (HTTPS or localhost).
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return 'clipboard';
+    } catch {
+      /* fall through — insecure context or permission denied */
+    }
   }
+  // 2. Hidden textarea + execCommand. Deprecated, but works over http:// and in
+  //    iframes that the Clipboard API refuses.
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand && document.execCommand('copy');
+    ta.remove();
+    if (ok) return 'execCommand';
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
+/** Selects the whole output so the user can press Ctrl/Cmd+C themselves. */
+function selectOutput() {
+  const node = els.output;
+  if (!node || !lastResult) return false;
+  // Focus BEFORE selecting: focusing an element can reset the current
+  // selection, which silently undid the selection when the order was reversed.
+  if (typeof node.focus === 'function') node.focus();
+  const sel = window.getSelection();
+  if (!sel) return false;
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return String(sel).length > 0;
+}
+
+function showCopyHint(message) {
+  if (!els.copyHint) return;
+  els.copyHint.hidden = !message;
+  els.copyHint.textContent = message || '';
+}
+
+async function copyOutput() {
+  if (!lastResult) {
+    showCopyHint('Obfuscate something first.');
+    return;
+  }
+  const how = await writeClipboard(lastResult.code);
+  if (how) {
+    els.copyOut.textContent = 'Copied';
+    showCopyHint(
+      how === 'clipboard'
+        ? 'Copied to the clipboard.'
+        : 'Copied (fallback method — this page is not on HTTPS).'
+    );
+    setTimeout(() => { els.copyOut.textContent = 'Copy'; }, 1600);
+    return;
+  }
+  // Last resort: everything is already selected, so one keystroke finishes it.
+  selectOutput();
+  showCopyHint('Your browser blocked clipboard access here, so the output is selected — press Ctrl+C (Cmd+C on Mac) to copy.');
 }
 
 function downloadOutput() {
@@ -331,10 +403,19 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     run();
   }
+  // Ctrl/Cmd+Shift+C copies the result from anywhere on the page.
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'C' || e.key === 'c')) {
+    if (!lastResult) return;
+    e.preventDefault();
+    copyOutput();
+  }
 });
 
 on(els.run, 'click', run);
 on(els.copyOut, 'click', copyOutput);
+on(els.selectOut, 'click', () => {
+  if (selectOutput()) showCopyHint('All output selected — press Ctrl+C (Cmd+C on Mac).');
+});
 on(els.downloadOut, 'click', downloadOutput);
 on(els.loadSample, 'click', () => {
   els.input.value = SAMPLE;
@@ -347,6 +428,7 @@ on(els.clearInput, 'click', () => {
   els.output.innerHTML = '<span class="placeholder">Obfuscated output appears here.</span>';
   els.outCounter.textContent = '0 B';
   els.copyOut.disabled = true;
+  if (els.selectOut) els.selectOut.disabled = true;
   els.downloadOut.disabled = true;
   els.statsPanel.hidden = true;
   els.verifyBadge.hidden = true;

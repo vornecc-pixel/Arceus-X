@@ -254,6 +254,22 @@ textarea#input::placeholder { color: #4d4560; }
 
 .placeholder { color: #4d4560; font-style: italic; }
 
+.copy-hint {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* Output must always be selectable: clipboard permissions are not guaranteed,
+   so manual selection is the reliable path and must never be blocked. */
+.output {
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+.output::selection, .output *::selection { background: rgba(164, 60, 255, 0.45); color: #fff; }
+
 .counter { font-family: var(--mono); font-size: 11.5px; color: var(--muted); min-width: 62px; text-align: right; }
 
 button {

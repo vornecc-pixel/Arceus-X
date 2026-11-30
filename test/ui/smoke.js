@@ -101,6 +101,43 @@ vc.on('error', (m) => errors.push(`console.error: ${m}`));
   ok('virtualized in output', out.includes('__vm'), 'no VM dispatch in result');
   ok('stats rendered', doc.getElementById('statGrid').children.length > 0);
   ok('seed stat present', /Seed/i.test(doc.getElementById('statGrid').textContent || ''));
+  // --- Case A: clipboard API works
+  let written = null;
+  Object.defineProperty(window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (t) => { written = t; } },
+  });
+  doc.getElementById('copyOut').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  ok('A: clipboard API path copies', written && written.includes('__vm'), `${written ? written.length : 0} chars`);
+  ok('A: button confirms', /Copied/i.test(doc.getElementById('copyOut').textContent));
+  ok('A: hint shown', /Copied to the clipboard/i.test(doc.getElementById('copyHint').textContent));
+
+  // --- Case B: clipboard API throws (insecure context / iframe) -> fallback
+  let execUsed = false;
+  Object.defineProperty(window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async () => { throw new Error('NotAllowedError: clipboard blocked'); } },
+  });
+  doc.execCommand = (cmd) => { if (cmd === 'copy') { execUsed = true; return true; } return false; };
+  doc.getElementById('copyOut').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  ok('B: falls back to execCommand', execUsed, execUsed ? 'execCommand("copy") used' : 'fallback not reached');
+  ok('B: reports fallback', /fallback method/i.test(doc.getElementById('copyHint').textContent));
+
+  // --- Case C: everything blocked -> output selected + instructions
+  doc.execCommand = () => false;
+  doc.getElementById('copyOut').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 300));
+  const sel = window.getSelection ? String(window.getSelection()) : '';
+  ok('C: output is selected', sel.length > 50, `${sel.length} chars selected`);
+  ok('C: tells user to press Ctrl+C', /press Ctrl\+C/i.test(doc.getElementById('copyHint').textContent));
+
+  // --- Case D: Select all button
+  doc.getElementById('selectOut').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 200));
+  ok('D: Select all selects everything', String(window.getSelection()).length > 50);
+
   ok('no console/jsdom errors', errors.length === 0, errors.join(' | '));
 
   for (const r of results) {
