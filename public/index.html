@@ -52,6 +52,9 @@
       <button class="preset" data-preset="max" type="button">
         <b>Max</b><small>everything on</small>
       </button>
+      <button class="preset" data-preset="virtual" type="button">
+        <b>Virtual</b><small>VM-first, minimal size</small>
+      </button>
     </div>
 
     <div class="options">
@@ -61,6 +64,14 @@
           <option value="off">Off</option>
           <option value="sequential">Loops only</option>
           <option value="full" selected>Full (dispatch loop)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Code virtualization</span>
+        <select id="optVm">
+          <option value="off">Off (native Lua)</option>
+          <option value="blocks" selected>On (custom bytecode VM)</option>
         </select>
       </label>
 
@@ -148,6 +159,7 @@
     <details class="notes">
       <summary>What each option does</summary>
       <ul>
+        <li><b>Code virtualization</b> — eligible statement runs are compiled into a custom bytecode executed by a bundled VM. The opcode → handler mapping is generated per build, so a table built from one build is useless against the next. This is the strongest transform here: the logic inside those blocks no longer exists as Lua statements at all.</li>
         <li><b>Control-flow flattening</b> — a block of statements becomes a `while` dispatch loop with opaque case numbers, so the original order and structure are gone from the file. Blocks containing `break`, `return`, `goto` or closures are left alone automatically (Lua&nbsp;5.1 `break` is not goto-based, so moving it would change behaviour).</li>
         <li><b>Split constants</b> — integers move into a runtime table built from scrambled literals (`__n[17]=0x1f3c-0x1e0a`), so `x*4096` no longer appears as a pattern.</li>
         <li><b>Globals via _G</b> — reads of standard globals become `_G["print"]` lookups through the encrypted payload.</li>

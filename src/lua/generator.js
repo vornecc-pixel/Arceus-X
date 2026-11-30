@@ -140,13 +140,18 @@ class Generator {
     this.tables = options.tables || null;          // ObfTables (runtime constants)
     this.flatten = options.flatten || 'off';
     this.flattenMin = options.flattenMin || 2;
-    this.constants = options.constants || 'off';   // 'off' | 'split' | 'xor'
+    this.constants = options.constants || 'off';   // 'off' | 'split'
+    this.vm = options.vm || null;                  // VMRuntime (code virtualization)
+    this.vmMaxOps = options.vmMaxOps || 400;
+    this.virtualized = 0;
     this.indirect = options.indirect || 'off';     // 'off' | 'read' | 'all'
     this.aliasAll = options.aliasGlobals || false;
     this.inAssignedName = false;
     this.freshCounter = 0;
     this.flattenedBlocks = 0;
     this.flattenDepth = 0;   // >0 while emitting a flattened block's subtree
+    this.virtualizeDepth = 0; // >0 while emitting virtualized bytecode
+    this.vmOps = 0;
     this.aliasMap = new Map();          // global name -> local alias
     this.aliasDecls = [];               // lines emitted at chunk level
     this.numberStyle = this.options.numberStyle || 'hex';
@@ -244,7 +249,8 @@ class Generator {
     const tablesCode = this.tables ? this.tables.build() : '';
     const aliases = this.aliasDecls.length ? this.aliasDecls.join('\n') + '\n' : '';
     const defend = this.options.selfDefend ? SELF_DEFEND : '';
-    const head = `${defend}${runtime}${decl}${tablesCode}${aliases}`;
+    const vmCode = this.vm ? this.vm.code() : '';
+    const head = `${defend}${runtime}${decl}${tablesCode}${aliases}${vmCode ? vmCode + '\n' : ''}`;
     const wrapped = this.options.wrap === 'function' && !this.hasTopLevelReturn;
     let program;
     if (wrapped) {
@@ -271,6 +277,18 @@ class Generator {
   }
 
   emitBlock(list, topLevel) {
+    // Code virtualization runs first: it replaces whole statement runs with a
+    // bytecode program, which is a much stronger transformation than flattening.
+    if (this.virtualizeDepth === 0) {
+      const virtualized = this.maybeVirtualize(list);
+      if (virtualized) {
+        this.virtualizeDepth += 1;
+        for (const line of virtualized.split('\n')) this.emit(line);
+        this.virtualizeDepth -= 1;
+        return;
+      }
+    }
+
     // Only flatten at the outermost level of a block: the replacement node
     // itself contains a `while`/`if` whose nested lists must not be flattened
     // again, or the pass would recurse into its own output.
@@ -282,6 +300,32 @@ class Generator {
       this.stmt(stmt);
     }
     if (flattened) this.flattenDepth--;
+  }
+
+  /**
+   * Translates an eligible statement run into a bytecode program for the VM.
+   * Returns the emitted Lua, or null when the block is not eligible.
+   */
+  maybeVirtualize(list) {
+    if (!this.vm || !list || list.length === 0) return null;
+    const { virtualizeBlock } = require('./vm');
+    const payload = this.payload;
+    const tables = this.tables;
+    const numberStyle = this.numberStyle;
+    const result = virtualizeBlock(list, {
+      runtime: this.vm,
+      strRef: (value) => {
+        const r = payload.add(value, JSON.stringify(value));
+        return r.ref;
+      },
+      num: (value) => (tables && this.constants !== 'off' ? tables.scalar(value) : String(value)),
+      fresh: (hint) => this.fresh(hint),
+    }, { maxOps: this.vmMaxOps });
+    if (!result) return null;
+    void numberStyle;
+    this.virtualized += 1;
+    this.vmOps = (this.vmOps || 0) + result.ops;
+    return result.code;
   }
 
   /**
@@ -327,9 +371,12 @@ class Generator {
         this.emit(`local function ${name}(${this.params(node.func)})`);
         this.indentLevel++;
         const savedDepth = this.flattenDepth;
+        const savedVDepth = this.virtualizeDepth;
         this.flattenDepth = 0;
+        this.virtualizeDepth = 0;
         this.emitBlock(node.func.body, false);
         this.flattenDepth = savedDepth;
+        this.virtualizeDepth = savedVDepth;
         this.indentLevel--;
         this.emit('end');
         break;
@@ -342,9 +389,12 @@ class Generator {
         this.emit(`function ${target}(${this.params(node.func)})`);
         this.indentLevel++;
         const savedDepth = this.flattenDepth;
+        const savedVDepth = this.virtualizeDepth;
         this.flattenDepth = 0;
+        this.virtualizeDepth = 0;
         this.emitBlock(node.func.body, false);
         this.flattenDepth = savedDepth;
+        this.virtualizeDepth = savedVDepth;
         this.indentLevel--;
         this.emit('end');
         break;
@@ -553,7 +603,9 @@ class Generator {
         const savedIndent = this.indentLevel;
         const savedOut = this.out;
         const savedDepth = this.flattenDepth;
+        const savedVDepth = this.virtualizeDepth;
         this.flattenDepth = 0;
+        this.virtualizeDepth = 0;
         this.out = [];
         this.indentLevel = savedIndent + 1;
         this.emitBlock(node.body, false);

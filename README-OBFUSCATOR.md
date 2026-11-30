@@ -4,6 +4,8 @@ A self-hosted website + JSON API that protects Lua 5.1 and Luau source code
 (Roblox scripts included). Zero npm dependencies — only Node 18+.
 
 - **Web UI** — paste code, pick a protection level, copy or download the result
+- **Code virtualization** — eligible blocks compile to a custom bytecode run by a
+  bundled VM whose opcode/handler mapping is regenerated every build
 - **Control-flow flattening** — statement blocks become opaque dispatch loops
 - **Encrypted string payload + split constants** — no readable strings, no
   greppable magic numbers
@@ -50,11 +52,53 @@ node test/run.js
 | `light` | plain payload, hex numbers, renaming | ~1.1× | readable, fast to debug |
 | `balanced` | encrypted strings, split constants, CFF in some blocks | ~2.9× | good default for shipping |
 | `strong` *(default)* | full CFF, split constants, junk + opaque guards | ~2.9× | recommended |
-| `max` | strong + `_G` indirection + letter names | ~2.9× | slowest at runtime |
+| `max` | strong + `_G` indirection + letter names | ~4.1× | slowest at runtime |
+| `virtual` | VM everywhere, minimal extra layers | ~3× | maximum opacity per byte |
 
 Applied to the bundled 2,536-line `ARC3USX.lua`: ~90 KB of source becomes
 ~245 KB (≈2.9×), ~88 blocks are flattened and ~3,600 constants are moved into
 the runtime table, in ~200 ms.
+
+## How this compares to native protectors (Themida-class)
+
+The technique list that usually gets quoted was written for **x86 PE binaries**
+protected by ring-0/ring-3 packers. A Lua script has no PE headers, no IAT, no
+pages, no debug registers, and usually no control over the host VM. Here is what
+actually applies, and what was built:
+
+| # | Technique | Applies to Lua? | In this tool |
+| --- | --- | --- | --- |
+| 1 | Code virtualization | **Yes** — the strongest available | **Implemented.** Bytecode VM, per-build opcode permutation (also covers #18) |
+| 2 | Control-flow flattening | Yes | Implemented (dispatch loop, opaque case codes) |
+| 3 | Opaque predicates | Partly | Opaque *guards* implemented; full MBA predicates are not (see #4) |
+| 4 | Mixed Boolean-Arithmetic | Partly | **Not implemented** — `&`,`\|`,`~` only exist on Luau/Lua 5.3, so MBA rewrites would break Lua 5.1 compatibility |
+| 5 | Self-modifying code | **No** — Lua strings are immutable; there is no writable code page | Not possible in-sandbox |
+| 6 | Code fragmentation / section moving | **No** — no sections | Not applicable |
+| 7 | Junk insertion | Yes | Implemented |
+| 8 | Trampolines / indirect calls | Yes | Partial: globals are resolved through `_G[...]` and optional aliases |
+| 9 | Entry-point obfuscation | Partly | Body wrapped in a local function, payload/VM built first |
+| 10 | String/resource encryption | Yes | Implemented (index- and run-dependent keys) |
+| 11 | Import protection | Partly | Global indirection replaces direct global references |
+| 12 | Context-sensitive key encoding | Yes | Per-run keys for strings and per-build constant scrambling |
+| 13 | Anti-debugging | **Limited** (see below) | `debug.gethook` / `debug.getinfo` detection |
+| 14 | Anti-VM / anti-emulation | **No** | Scripts have no timing or hardware access that would not also break real users |
+| 15 | Integrity / anti-patching | Partly | Compiled and behaviourally validated at build time; no runtime self-hash |
+| 16 | Anti-dumping | **No** | Cannot protect memory you do not own |
+| 17 | Metamorphic builds | Yes | Every seed changes names, constants, payload keys, opcode map and CFF codes |
+
+### Why there is no stack of "anti-debug like Themida"
+
+`IsDebuggerPresent`, `NtQueryInformationProcess`, PE header checks, debug
+registers, TLS callbacks, `IN`-instruction timing: none of these exist for a Lua
+chunk. The sandbox may not even expose `debug` or `os`. What *is* detectable is a
+Lua-level debug hook, and the optional `selfDefend` layer aborts on it. Anything
+more aggressive would fail on legitimate players' machines or break Roblox's
+own tooling, which hurts you more than the attacker.
+
+**Bottom line:** virtualization + flattening + encrypted payloads + per-build
+randomisation is the realistic ceiling for Lua. Anyone who can run your chunk can
+still dump its constants and step the VM — that is a property of the platform,
+not of this tool.
 
 ## What it actually does
 
@@ -66,6 +110,7 @@ the runtime table, in ~200 ms.
 | Renaming | Locals and parameters become `_0x9f3a12`-style names. Globals (`print`, `game`, `Instance`, …) are **never** renamed |
 | Payload | String literals move into a table; in `encrypted` mode each character is shifted with an index- and run-dependent key and decoded at load time. Numeric literals become hex |
 | Emission | Code is re-generated with its original semantics: parentheses are inserted where precedence requires them, `a - -b` keeps its space, `1 .. 2` cannot become a malformed number |
+| Code virtualization | Eligible statement runs (`local`/assignment/call, no control flow, no closures) are compiled to a numeric bytecode program and executed by a bundled VM. Locals declared outside the block are synced in and out, so surrounding native code is unaffected |
 | Control-flow flattening | A statement block becomes `while true do if pc==0x… then … elseif … else break end end` with opaque, non-sequential case numbers. Declarations are hoisted so later branches still see them |
 | Constant splitting | Integers move into a runtime table built from scrambled literals (`__n[17]=0x1f3c-0x1e0a`), so `4096` never appears verbatim |
 | Global indirection | Optional `_G["print"]` lookups through the encrypted payload; optional chunk-level aliases (`local __g1=rawget(_G, …)`) |
@@ -129,6 +174,7 @@ never in the client chunk.
 | `indirect` | `off`, `read` | `off` | Read globals through `_G[...]` |
 | `opaque` | `0`–`50` | `0` | Opaque integrity-style guards |
 | `selfDefend` | boolean | `false` | Abort when a debug hook is attached |
+| `vm` | `off`, `blocks` | `blocks` | Code virtualization |
 
 Non-ASCII string literals are kept as-is in `encrypted` mode rather than risking
 a re-encoding bug; the report shows how many were kept.
@@ -234,6 +280,7 @@ src/
     lexer.js          Lua 5.1 + Luau tokenizer with source spans
     parser.js         recursive-descent parser → AST
     scope.js          scope tree, binding resolution, safe renaming
+    vm.js             code virtualization: Lua -> bytecode + bundled VM
     cff.js            control-flow flattening with declaration hoisting
     constants.js      runtime constant table (scrambled literals)
     generator.js      AST → code, payloads, globals, guards
@@ -251,10 +298,18 @@ deploy/               nginx + systemd examples
 
 ## Tests
 
-`node test/run.js` (46 tests) covers the parser, scope safety, payload
+`node test/run.js` (51 tests) covers the parser, scope safety, payload
 integrity, every protection pass, all presets, the fail-safe ladder, reproducible
 builds and the bundled 2,500-line library. When `lupa` is available each case is
 also **executed** and compared with the original output.
+
+### Known limitation: an off-by-one that mattered
+
+While building the VM, jump targets were patched with a 0-based offset while the
+bytecode lives in a 1-based Lua table. That silently turned forward edges into
+`NOP`s, so `a or b` evaluated to `b` unconditionally. It is fixed, and the
+compile+execute ladder is the reason it never reached a user: the build would
+have been rejected before being returned.
 
 The verification interpreter is hardened: `os`, `io`, `dofile`, `loadfile`,
 `require`, `package` and `debug` are removed, output is capped, and a VM-level

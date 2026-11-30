@@ -281,7 +281,8 @@ if total > 100 then print("big") else print("small") end
 
 test('cff hoists locals so later statements still see them', () => {
   const src = 'local a = 2 local b = a * 3 local c = b + a print(a, b, c)';
-  const { result } = assertBehaviourPreserved(src, { flatten: 'full' }, 'hoist');
+  // Virtualization is stronger and runs first; disable it to exercise CFF.
+  const { result } = assertBehaviourPreserved(src, { flatten: 'full', vm: 'off' }, 'hoist');
   assert(result.stats.flattenedBlocks > 0, 'block was not flattened');
   assert(/local [\w_0-9x,]+\n/.test(result.code), 'declarations were not hoisted');
 });
@@ -351,6 +352,60 @@ test('heavy settings still validate on the bundled library', () => {
   assert(result.stats.validated !== false, `library failed validation: ${result.attempts.join(' | ')}`);
   assert(result.stats.flattenedBlocks > 5, 'expected many flattened blocks');
   assert(result.stats.ratio < 5, `size ballooned: ${result.stats.ratio}x`);
+});
+
+// ---------------------------------------------------------------------------
+console.log('\nCode virtualization');
+// ---------------------------------------------------------------------------
+
+test('virtualizes eligible blocks and preserves behaviour', () => {
+  const src = `
+local t = {1, 2, 3}
+local n = t[1] + t[2]
+local s = string.format("%d-%s", n, "x")
+print(s, n * 2)
+`;
+  const { result } = assertBehaviourPreserved(src, { vm: 'blocks' }, 'vm');
+  assert(result.stats.virtualizedBlocks > 0, 'no block was virtualized');
+  assert(result.stats.vmInstructions > 0, 'no VM instructions emitted');
+  assert(result.code.includes('__H['), 'handler table missing');
+});
+
+test('opcode mapping differs per build (O2M handler mapping)', () => {
+  const src = 'local a = 1\nlocal b = a + 1\nprint(b)';
+  const one = obfuscate(src, { seed: 'one', vm: 'blocks', strings: 'keep', constants: 'off', flatten: 'off' }).code;
+  const two = obfuscate(src, { seed: 'two', vm: 'blocks', strings: 'keep', constants: 'off', flatten: 'off' }).code;
+  const mapOf = (code) => [...code.matchAll(/__H\[(\d+)\]=function\(V\)[^\n]*\n([^\n]*)/g)]
+    .map((m) => `${m[1]}:${m[2].slice(0, 24)}`).sort().join('|');
+  assert(mapOf(one) !== mapOf(two), 'opcode->handler mapping is identical across builds');
+});
+
+test('vm handles calls, methods, tables, logical ops and returns', () => {
+  const cases = [
+    'local s = ("ab"):rep(2)\nprint(s, #s)',
+    'local t = {a = 1}\nt.a = t.a + 4\nprint(t.a)',
+    'local v = nil\nprint(v or "fb", v and "x")',
+    'local m = math.max(2, 7)\nprint(m)',
+    'local a, b = 1, 2\na, b = b, a\nprint(a, b)',
+    'local d = {x = {y = 5}}\nprint(d.x.y)',
+  ];
+  for (const src of cases) assertBehaviourPreserved(src, { vm: 'blocks' }, src);
+});
+
+test('ineligible blocks stay native (control flow, closures, varargs)', () => {
+  const cases = [
+    'local s = 0\nfor i = 1, 3 do s = s + i end\nprint(s)',
+    'local f = function(x) return x end\nprint(f(1))',
+    'local function v(...) return select("#", ...) end\nprint(v(1, 2))',
+  ];
+  for (const src of cases) assertBehaviourPreserved(src, { vm: 'blocks' }, 'native');
+});
+
+test('virtualized library build validates and behaves correctly', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ARC3USX.lua'), 'utf8');
+  const result = obfuscateSafe(src, { seed: 'vmlib', vm: 'blocks' });
+  assert(result.stats.validated !== false, `validation failed: ${result.attempts.join(' | ')}`);
+  assert(result.stats.virtualizedBlocks > 100, 'expected many virtualized blocks');
 });
 
 // ---------------------------------------------------------------------------

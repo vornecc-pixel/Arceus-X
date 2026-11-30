@@ -6,6 +6,7 @@ const { ScopeAnalyzer, applyRenames, resetGlobalAliasCache } = require('./scope'
 const { Generator, Payload } = require('./generator');
 const { RunSalt } = require('./seed');
 const { RuntimeTables } = require('./constants');
+const { VMRuntime } = require('./vm');
 const { ObfuscatorError } = require('./errors');
 
 const DEFAULT_OPTIONS = {
@@ -25,13 +26,14 @@ const DEFAULT_OPTIONS = {
   indirect: 'off',        // 'off' | 'read' | 'all'          (globals via _G[...])
   opaque: 0,              // opaque constant guards injected per run
   selfDefend: false,      // refuse to run when a debugger hook is installed
+  vm: 'blocks',           // 'off' | 'blocks'  (code virtualization)
 };
 
 const PRESETS = {
-  light: { strings: 'table', names: 'hex', flatten: 'off', constants: 'off', junk: 0, wrapFunction: true },
-  balanced: { strings: 'encrypted', names: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true },
-  strong: { strings: 'encrypted', names: 'hex', flatten: 'full', constants: 'split', junk: 6, wrapFunction: true, opaque: 2 },
-  max: { strings: 'encrypted', names: 'letters', flatten: 'full', constants: 'split', junk: 14, wrapFunction: true, opaque: 4, indirect: 'read' },
+  light: { strings: 'table', names: 'hex', flatten: 'off', constants: 'off', junk: 0, wrapFunction: true, vm: 'off' },
+  balanced: { strings: 'encrypted', names: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true, vm: 'off' },
+  strong: { strings: 'encrypted', names: 'hex', flatten: 'full', constants: 'split', junk: 6, wrapFunction: true, opaque: 2, vm: 'blocks' },
+  max: { strings: 'encrypted', names: 'letters', flatten: 'full', constants: 'split', junk: 14, wrapFunction: true, opaque: 4, indirect: 'read', vm: 'blocks' },
 };
 
 function normalizeOptions(input) {
@@ -53,6 +55,9 @@ function normalizeOptions(input) {
   }
   if (!['off', 'split'].includes(opts.constants)) {
     throw new ObfuscatorError(`invalid "constants" mode: ${opts.constants}`);
+  }
+  if (!['off', 'blocks'].includes(opts.vm)) {
+    throw new ObfuscatorError(`invalid "vm" mode: ${opts.vm}`);
   }
   if (!['off', 'read', 'all'].includes(opts.indirect)) {
     throw new ObfuscatorError(`invalid "indirect" mode: ${opts.indirect}`);
@@ -141,7 +146,10 @@ function obfuscate(source, options) {
 
   const analyzer = new ScopeAnalyzer().analyze(ast);
   const payload = new Payload(opts.strings, salt.keyShift());
-  const tables = opts.constants === 'off' && opts.indirect === 'off' ? null : new RuntimeTables(payload, rng);
+  const tables = opts.constants === 'off' && opts.indirect === 'off' && opts.vm === 'off'
+    ? null
+    : new RuntimeTables(payload, rng);
+  const vmRuntime = opts.vm === 'blocks' ? new VMRuntime(rng) : null;
 
   const renames = applyRenames(ast, analyzer, {
     nameStyle: opts.names,
@@ -161,6 +169,8 @@ function obfuscate(source, options) {
     indirect: opts.indirect,
     aliasGlobals: opts.globals,
     selfDefend: opts.selfDefend,
+    vm: vmRuntime,
+    vmMaxOps: opts.vmMaxOps || 400,
   });
 
   // Chunks with a top-level `return` (modules, `loadstring(...)()`) keep their
@@ -198,6 +208,8 @@ function obfuscate(source, options) {
     stringsSkipped: payload.skipped,
     constantsStored: tables ? tables.count : 0,
     flattenedBlocks: gen.flattenedBlocks,
+    virtualizedBlocks: vmRuntime ? vmRuntime.blocks : 0,
+    vmInstructions: gen.vmOps || 0,
     sha256: sha,
     runSalt: '0x' + salt.salt().toString(16),
     options: opts,
@@ -222,6 +234,7 @@ function obfuscateSafe(source, options) {
   const ladder = [
     { label: 'requested', options: {} },
     { label: 'flatten off', options: { flatten: 'off' } },
+    { label: 'vm off', options: { vm: 'off' } },
     { label: 'constants off', options: { constants: 'off' } },
     { label: 'flatten+constants off', options: { flatten: 'off', constants: 'off' } },
     { label: 'indirect off', options: { flatten: 'off', constants: 'off', indirect: 'off', junk: 0, opaque: 0 } },

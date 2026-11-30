@@ -100,15 +100,17 @@ function optionState() {
     indirect: $('optIndirect').value,
     opaque: Number($('optOpaque').value),
     selfDefend: $('optSelfDefend').checked,
+    vm: $('optVm').value,
   };
 }
 
 // Protection presets mirror src/lua/engine.js PRESETS.
 const PRESETS = {
-  light: { strings: 'table', names: 'hex', numbers: 'hex', flatten: 'off', constants: 'off', junk: 0, opaque: 0, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false },
-  balanced: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false },
-  strong: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'full', constants: 'split', junk: 6, opaque: 2, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false },
-  max: { strings: 'encrypted', names: 'letters', numbers: 'hex', flatten: 'full', constants: 'split', junk: 14, opaque: 4, wrapFunction: true, globals: false, indirect: 'read', selfDefend: false },
+  light: { strings: 'table', names: 'hex', numbers: 'hex', flatten: 'off', constants: 'off', junk: 0, opaque: 0, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'off' },
+  balanced: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'off' },
+  strong: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'full', constants: 'split', junk: 6, opaque: 2, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'blocks' },
+  max: { strings: 'encrypted', names: 'letters', numbers: 'hex', flatten: 'full', constants: 'split', junk: 14, opaque: 4, wrapFunction: true, globals: false, indirect: 'read', selfDefend: false, vm: 'blocks' },
+  virtual: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'off', constants: 'split', junk: 0, opaque: 0, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false, vm: 'blocks' },
 };
 
 function applyPreset(name) {
@@ -120,6 +122,7 @@ function applyPreset(name) {
   $('optFlatten').value = preset.flatten;
   $('optConstants').value = preset.constants;
   $('optIndirect').value = preset.indirect;
+  $('optVm').value = preset.vm;
   $('optWrap').checked = preset.wrapFunction;
   $('optGlobals').checked = preset.globals;
   $('optSelfDefend').checked = preset.selfDefend;
@@ -155,6 +158,7 @@ function readOptionsFromHash() {
     if (cfg.flatten) $('optFlatten').value = cfg.flatten;
     if (cfg.constants) $('optConstants').value = cfg.constants;
     if (cfg.indirect) $('optIndirect').value = cfg.indirect;
+    if (cfg.vm) $('optVm').value = cfg.vm;
     if (typeof cfg.opaque === 'number') { $('optOpaque').value = cfg.opaque; }
     if (typeof cfg.selfDefend === 'boolean') $('optSelfDefend').checked = cfg.selfDefend;
   } catch {
@@ -267,6 +271,7 @@ function renderStats(stats, verification) {
     ['Input', bytes(stats.inputBytes), ''],
     ['Output', bytes(stats.outputBytes), `${stats.ratio}×`],
     ['Local variables renamed', String(stats.localsRenamed), ''],
+    ['Blocks virtualized', String(stats.virtualizedBlocks || 0), `${stats.vmInstructions || 0} VM ops`],
     ['Blocks flattened', String(stats.flattenedBlocks || 0), 'CFF'],
     ['Constants split', String(stats.constantsStored || 0), ''],
     ['Strings in payload', String(stats.stringsInPayload), stats.stringsSkipped ? `${stats.stringsSkipped} kept` : ''],

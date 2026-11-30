@@ -23,6 +23,8 @@ Options:
       --junk <n>          Dead-code blocks to inject     (default: 0)
       --seed <text>       Reproducible output            (default: random)
       --indent <kind>     spaces | tab                   (default: spaces)
+      --vm <mode>         off | blocks                    (default: blocks)
+      --no-vm             Disable code virtualization
       --no-wrap           Do not wrap the body in a function
       --globals           Alias read-only standard globals
       --banner            Prepend a banner comment
@@ -65,6 +67,8 @@ function parseArgs(argv) {
       case '--constants': opts.constants = next(); break;
       case '--indirect': opts.indirect = next(); break;
       case '--opaque': opts.opaque = Number(next()); break;
+      case '--vm': opts.vm = next(); break;
+      case '--no-vm': opts.vm = 'off'; break;
       case '--self-defend': opts.selfDefend = true; break;
       case '--no-wrap': opts.wrapFunction = false; break;
       case '--globals': opts.globals = true; break;
