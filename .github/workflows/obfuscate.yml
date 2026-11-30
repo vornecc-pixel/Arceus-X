@@ -1,0 +1,49 @@
+name: Obfuscated build
+
+# Obfuscates a Lua source file, verifies that behaviour is unchanged, and
+# uploads the result as a build artifact. Runs on every push to main and can be
+# triggered manually (workflow_dispatch) with a custom seed.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ARC3USX.lua'
+      - 'src/**'
+      - 'test/**'
+      - '.github/workflows/obfuscate.yml'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Build seed (reproducible output)'
+        required: false
+        default: 'release-1'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Lua interpreter for behavioural checks
+        run: pip install lupa
+
+      - name: Test the obfuscator
+        run: node test/run.js
+
+      - name: Obfuscate ARC3USX.lua
+        env:
+          SEED: ${{ github.event.inputs.seed || 'release-1' }}
+        run: |
+          mkdir -p build
+          node src/cli.js ARC3USX.lua -o build/ARC3USX.lua --verify --stats --seed "$SEED"
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARC3USX-obfuscated
+          path: build/ARC3USX.lua
+          retention-days: 30

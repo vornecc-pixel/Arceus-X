@@ -1,0 +1,22 @@
+# Render.com blueprint — deploy with "New > Blueprint" and point it at this repo.
+services:
+  - type: web
+    name: arceus-lua-obfuscator
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: 3000
+      - key: RATE_LIMIT
+        value: 60
+      - key: MAX_SOURCE_KB
+        value: 1024
+      # Uncomment to require a shared key (the UI asks for it on first use):
+      # - key: API_KEY
+      #   generateValue: true
+      # Uncomment to let another origin call the JSON API:
+      # - key: CORS_ORIGIN
+      #   value: https://your-site.com

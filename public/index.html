@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARC3USX Obfuscator — Lua / Luau source protection</title>
+<meta name="description" content="Self-hosted Lua and Luau obfuscator. Local-variable scrambling, encrypted string payloads and self-verified output.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="glow" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#a43cff"/><stop offset="1" stop-color="#5b2bff"/>
+      </linearGradient></defs>
+      <path d="M24 3 6 12v12c0 11 7.6 18.4 18 21 10.4-2.6 18-10 18-21V12L24 3Z" fill="url(#g)" opacity=".18"/>
+      <path d="M24 3 6 12v12c0 11 7.6 18.4 18 21 10.4-2.6 18-10 18-21V12L24 3Z" fill="none" stroke="url(#g)" stroke-width="2"/>
+      <path d="M17 18h14M17 24h14M20 30h8" stroke="#c9a6ff" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <div>
+      <h1>ARC3USX<span class="dim">.EXE</span> OBFUSCATOR</h1>
+      <p class="tagline">Lua &amp; Luau source protection — self-hosted, no third-party service</p>
+    </div>
+  </div>
+  <div class="status" id="status" title="Server health">
+    <span class="dot" id="statusDot"></span><span id="statusText">connecting…</span>
+  </div>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="panel-head">
+      <h2>Options</h2>
+      <button class="ghost" id="resetOptions" type="button">Reset</button>
+    </div>
+
+    <div class="options">
+      <label class="field">
+        <span>String protection</span>
+        <select id="optStrings">
+          <option value="encrypted" selected>Encrypted payload (recommended)</option>
+          <option value="table">Plain payload table</option>
+          <option value="keep">Leave strings as-is</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Identifier style</span>
+        <select id="optNames">
+          <option value="hex" selected>_0x0001 (hex)</option>
+          <option value="readable">_a1, _b2 (base36)</option>
+          <option value="letters">_aaaa (letters)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Numbers</span>
+        <select id="optNumbers">
+          <option value="hex" selected>Hex where possible</option>
+          <option value="plain">Plain decimal</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Dead-code blocks <b id="junkVal">0</b></span>
+        <input type="range" id="optJunk" min="0" max="50" step="1" value="0">
+      </label>
+
+      <label class="field">
+        <span>Seed (reproducible builds)</span>
+        <input type="text" id="optSeed" placeholder="random each run" autocomplete="off" spellcheck="false">
+      </label>
+
+      <label class="field">
+        <span>Indentation</span>
+        <select id="optIndent">
+          <option value="spaces" selected>2 spaces</option>
+          <option value="tab">Tabs</option>
+        </select>
+      </label>
+
+      <label class="field" id="apiKeyRow" hidden>
+        <span>API key (required by this server)</span>
+        <input type="password" id="apiKey" placeholder="paste the shared key" autocomplete="off">
+      </label>
+    </div>
+
+    <div class="switches">
+      <label class="switch"><input type="checkbox" id="optWrap" checked><span>Wrap in function</span></label>
+      <label class="switch"><input type="checkbox" id="optGlobals"><span>Alias globals</span></label>
+      <label class="switch"><input type="checkbox" id="optVerify" checked><span>Self-verify by executing</span></label>
+      <label class="switch"><input type="checkbox" id="optBanner"><span>Add banner</span></label>
+    </div>
+
+    <details class="notes">
+      <summary>What each option does</summary>
+      <ul>
+        <li><b>Encrypted payload</b> — every string literal is moved into a hex-encoded table with an index-dependent XOR/caesar key and decoded at load time. Strings are no longer readable in the file.</li>
+        <li><b>Identifier style</b> — local variables, parameters and loop variables are renamed after a full scope analysis. Globals are never renamed, so <code>print</code>, <code>game</code>, <code>GetService</code>… keep working.</li>
+        <li><b>Hex numbers</b> — integer literals are emitted as <code>0x</code> hex where Lua parses them identically.</li>
+        <li><b>Dead-code blocks</b> — add never-true guarded blocks to break simple pattern matching.</li>
+        <li><b>Seed</b> — leave empty for a fresh random seed per run; set it for byte-identical output.</li>
+        <li><b>Wrap in function</b> — puts the body in a local function so top-level locals are not reachable from the loader. Skipped automatically when the chunk has a top-level <code>return</code> (modules).</li>
+        <li><b>Alias globals</b> — optionally rewrites reads of standard globals to renamed locals. Only enable when you know the chunk has no dynamic <code>getfenv</code> usage.</li>
+        <li><b>Self-verify</b> — the server executes the original and the obfuscated chunk in a sandboxed interpreter and compares stdout. This is a behavioural check, not a formal proof.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section class="editor-grid">
+    <div class="panel editor">
+      <div class="panel-head">
+        <h2>Input</h2>
+        <div class="head-actions">
+          <span class="counter" id="inCounter">0 B</span>
+          <button class="ghost" id="loadSample" type="button">Sample</button>
+          <button class="ghost" id="clearInput" type="button">Clear</button>
+        </div>
+      </div>
+      <textarea id="input" spellcheck="false" autocomplete="off" placeholder="-- paste your Lua / Luau here
+local function greet(name)
+  return &quot;hello &quot; .. name
+end
+print(greet(&quot;world&quot;))"></textarea>
+    </div>
+
+    <div class="panel editor">
+      <div class="panel-head">
+        <h2>Output <span class="badge" id="verifyBadge" hidden></span></h2>
+        <div class="head-actions">
+          <span class="counter" id="outCounter">0 B</span>
+          <button class="ghost" id="copyOut" type="button" disabled>Copy</button>
+          <button class="ghost" id="downloadOut" type="button" disabled>Download</button>
+        </div>
+      </div>
+      <pre id="output" class="output" tabindex="0" aria-live="polite"><span class="placeholder">Obfuscated output appears here.</span></pre>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button class="primary" id="run" type="button">
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="label">Obfuscate</span>
+    </button>
+    <span class="hint" id="hint">Ctrl / ⌘ + Enter</span>
+  </div>
+
+  <section class="panel stats" id="statsPanel" hidden>
+    <div class="panel-head"><h2>Report</h2></div>
+    <div class="stat-grid" id="statGrid"></div>
+    <pre class="log" id="verifyLog" hidden></pre>
+  </section>
+
+  <section class="panel howto">
+    <div class="panel-head"><h2>Use the obfuscated file in Roblox</h2></div>
+    <ol class="steps">
+      <li><b>Obfuscate</b> your module, then upload the result next to your other files on GitHub.</li>
+      <li><b>Require it</b> — the obfuscated chunk keeps its top-level <code>return</code>, so a
+        ModuleScript behaves exactly like before:
+        <pre class="log">-- LocalScript
+local Library = require(script.Parent.ObfuscatedLibrary)
+local Window = Library:CreateWindow({ Name = "ARC3USX.EXE" })</pre>
+      </li>
+      <li><b>Or load it</b> from a URL (executor environments with <code>loadstring</code>):
+        <pre class="log">local src = game:HttpGet("https://raw.githubusercontent.com/USER/REPO/main/build.lua")
+local Library = loadstring(src)()</pre>
+      </li>
+      <li><b>Ship the build, not the source.</b> Keep the original <code>.lua</code> out of the public repo —
+        obfuscation only helps if the clean source is not sitting next to it.</li>
+    </ol>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Use it from anywhere</h2></div>
+    <p class="muted">The same engine is available as a JSON API. <code>POST /api/obfuscate</code> with
+      <code>{ "code": "...", "options": { ... }, "verify": true }</code>.</p>
+    <pre class="log">curl -s http://localhost:3000/api/obfuscate \
+  -H 'Content-Type: application/json' \
+  -d '{"code":"print(\"hi\")","options":{"strings":"encrypted"}}'</pre>
+    <p class="muted">CLI: <code>node src/cli.js input.lua -o output.lua --verify</code></p>
+  </section>
+
+  <div class="alert" id="alert" role="alert" hidden></div>
+</main>
+
+<footer>
+  <p>Everything runs on your own machine or server. Nothing is uploaded to a third party.</p>
+  <p class="muted">Obfuscation raises the cost of reading and copying source code; it is not encryption, and code you execute can always be analysed by a determined attacker.</p>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

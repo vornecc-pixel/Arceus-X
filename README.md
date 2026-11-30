@@ -179,3 +179,20 @@ The intro runs real checks and prints the results: platform, screen size, client
 - Config files are only written when your environment provides file functions; otherwise configs stay in memory for the session. `Library:Serialize()` always works.
 - Set `Intro = false` in `CreateWindow` to skip the animation.
 - Please add a license file (for example MIT) before publishing, and make sure you have the rights to the logo image you upload.
+
+## Obfuscating your scripts
+
+This repo also ships a self-hosted **Lua / Luau obfuscator** (website + JSON API + CLI) so you can protect the library or your own scripts before publishing them.
+
+```bash
+node src/server.js                        # website on http://localhost:3000
+node src/cli.js ARC3USX.lua -o build.lua --verify
+```
+
+- Scope-aware identifier renaming (globals are never touched)
+- Encrypted string payloads, hex numbers, optional dead-code blocks
+- **Behavioural self-check**: original and obfuscated chunk are both executed and their output is compared
+- Top-level `return` is preserved, so a ModuleScript keeps working when obfuscated
+- Deploy configs for Docker, Render, Railway, Fly.io, nginx + systemd, plus a GitHub Actions build
+
+Full documentation: **[README-OBFUSCATOR.md](README-OBFUSCATOR.md)**

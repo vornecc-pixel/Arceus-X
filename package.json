@@ -1,0 +1,16 @@
+{
+  "name": "arceus-lua-obfuscator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted Lua/Luau obfuscator with a web UI and JSON API",
+  "type": "commonjs",
+  "main": "src/server.js",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node test/run.js",
+    "obfuscate": "node src/cli.js"
+  },
+  "license": "MIT"
+}

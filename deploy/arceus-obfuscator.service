@@ -1,0 +1,25 @@
+# systemd unit for a plain VPS (Ubuntu/Debian).
+#   sudo cp deploy/arceus-obfuscator.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now arceus-obfuscator
+[Unit]
+Description=ARC3US-X Lua/Luau Obfuscator
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+WorkingDirectory=/opt/arceus-obfuscator
+ExecStart=/usr/bin/node src/server.js
+Environment=NODE_ENV=production
+Environment=PORT=3000
+Environment=HOST=127.0.0.1
+Environment=RATE_LIMIT=60
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

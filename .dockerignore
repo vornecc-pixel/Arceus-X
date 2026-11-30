@@ -1,0 +1,8 @@
+.git
+node_modules
+npm-debug.log
+*.md
+!README-OBFUSCATOR.md
+.gitignore
+.venv
+__pycache__
