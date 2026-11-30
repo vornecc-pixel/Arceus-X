@@ -48,7 +48,7 @@ Obfuscate a file from the terminal:
 node src/cli.js ARC3USX.lua -o build/ARC3USX.lua --verify
 ```
 
-Run the test suite (52 tests, including behavioural equivalence):
+Run the test suite (53 tests, including behavioural equivalence):
 
 ```bash
 node test/run.js
@@ -89,6 +89,136 @@ virtualized blocks, 10.7k VM instructions, ~4.1× size, ~200–300 ms build time
 Want a lighter build for a per-frame hot path? That is a code-architecture
 decision, not a flag: keep the hot function small and outside the blocks you
 obfuscate, or ship two modules.
+
+## Hardening audit (what this tool can and cannot do for you)
+
+Protection is not the same thing as security. A obfuscator raises the cost of
+reading code; it cannot enforce rules. The distinction matters because it is
+where most "protected" scripts fail.
+
+### 1. Server-side authority — not achievable from this tool
+
+If a script enforces rules (anti-cheat, licence checks, unlocks, currency),
+**no obfuscation makes that safe**. The client controls its own runtime: it can
+replace `load`, bypass your chunk entirely, or call your API directly.
+
+| What people do | Why it fails |
+| --- | --- |
+| Kick/ban from client code | The kick call is one line to delete; the rule never runs |
+| Hide a "secret" key in the script | It must be present to be used, so it can be read |
+| Check `game.Players.LocalPlayer` fields | The client can lie about all of them |
+| Trust a timestamp or nonce generated locally | Attacker chooses the value |
+
+**Correct shape:** the client sends inputs, the server decides outcomes. If a
+rule matters, it belongs in code the user cannot run. Everything this tool
+produces is *advisory damage control* for the client half — it never replaces
+the server half.
+
+### 2. Clean error handling — implemented
+
+The anti-debug layer used to `error("integrity check failed")`, which is
+indistinguishable from a genuine bug: the host sees a dead script and cannot
+tell why. It now:
+
+- aborts **only** on a line hook (`mask` contains `l`), i.e. actual step
+  debugging — profilers, frame grabbers and benchmarkers use call/count hooks
+  and are left alone
+- raises a **catchable table**: `{code="E_DEBUG_HOOK", message=...}`, so a host
+  can `pcall` the chunk and show its own message
+
+```lua
+local ok, err = pcall(chunk)
+if not ok and type(err) == "table" and err.code == "E_DEBUG_HOOK" then
+  -- your own message, your own telemetry
+end
+```
+
+Everything else in the output fails the way the original did: same syntax
+errors, same runtime errors, same line semantics. The obfuscator never converts
+a working script into a crashing one — a build that fails its execution check is
+degraded automatically rather than returned.
+
+### 3. Defense in depth — partially, and honestly labelled
+
+Independent layers here: encrypted payload, split constants, per-build opcode
+permutation, flattened control flow, `_G` indirection, opaque guards, dead-code
+blocks, anti-debug prelude. That is depth against *static reading*. Measured
+costs on the bundled 2,536-line library:
+
+| Layer | Share of build | Runtime cost |
+| --- | --- | --- |
+| Code virtualization | majority | per virtualized block, ~10–40× the native statements |
+| Dead-code blocks (14) | 0.48% (1.7 KB) | once at load, microseconds |
+| Opaque guards (4) | <0.1% | once at load |
+
+Two independent *signals* — a timing check and a server heartbeat — are a
+different thing and must be built by you. This tool does not pretend to provide
+them.
+
+### 4. Remove dead code & junk — deliberate disagreement
+
+The checklist says strip junk because analysts filter it out. That is true of
+*naive* junk, and it is why the junk here is cheap rather than loud: 14 blocks,
+**0.48% of the build**, each a string-length test on a payload entry that never
+matches. It costs microseconds once at load and breaks pattern matching for
+cheap automated tools.
+
+What it does **not** do is slow down a human for long. If you would rather omit
+it, that is a legitimate choice — but it is no longer an option in this build,
+because the profile is locked. The honest framing: junk is nearly free and
+nearly worthless against a determined analyst. Its real benefit is against
+automated signature scanning.
+
+Removing *your own* dead code before obfuscating is good advice and is not
+contradicted here — that is a source-cleanliness step, not an obfuscation
+setting.
+
+### 5. Protect sensitive logic off-client — the only real answer
+
+Strongly agree, and it is the one item on the checklist that actually solves
+the problem. A proprietary algorithm shipped to a client is recoverable no
+matter what you do to it. Move it behind an endpoint.
+
+For Roblox specifically: a `RemoteFunction` the server validates is worth more
+than every layer in this tool combined. Obfuscation protects *how* something is
+written; it cannot protect *what* the code decides.
+
+### 6. Minimise exposed globals & debug hooks — verified clean
+
+Tested by snapshotting `_G` before and after a build runs:
+
+```
+LEAKED: none
+```
+
+Every helper, register table, payload and VM handler is a chunk-level local
+inside a function wrapper. No `debug` calls outside the guard, no comments, no
+`print` statements, no banner. The only globals referenced are the ones your
+source already used, resolved through `_G[...]`.
+
+### 7. Reputable, maintained tooling — a caveat about this repo
+
+The advice is sound. Applied to this project it means: **this is a
+self-hosted tool you own, not a commercial product with a support contract.**
+It is tested (53 unit tests, behavioural equivalence checks per build, fuzzed
+across presets), and every build is compiled — and usually executed — before
+you get it. But:
+
+- it is one person's implementation, not a hardened, audited product
+- Lua has no true code virtualization of the native kind; the protection
+  ceiling is described above and in the comparison table
+- if the code protects real revenue, budget for a maintained commercial
+  protector *and* still move the valuable logic server-side
+
+| Your checklist item | Status here |
+| --- | --- |
+| Server-side authority | Out of scope — must be your architecture |
+| Defense in depth | Partial: strong static, no timing/heartbeat signals |
+| Clean error handling | Implemented: catchable `E_DEBUG_HOOK`, only line hooks abort |
+| Remove junk / dead code | Deliberately kept (0.48%), cheap not loud |
+| Protect logic off-client | Agree — the only complete answer |
+| Minimise globals / debug hooks | Verified: nothing leaks into `_G` |
+| Reputable maintained tooling | Honest caveat: self-hosted, not a commercial product |
 
 ## How this compares to native protectors (Themida-class)
 
@@ -307,14 +437,14 @@ src/
     styles.css
     app.js            UI logic (no framework, no build step)
 test/
-  run.js              34 tests, incl. behavioural equivalence
+  run.js              53 tests, incl. behavioural equivalence
   lua_runner.py       sandboxed Lua execution helper (python3 + lupa)
 deploy/               nginx + systemd examples
 ```
 
 ## Tests
 
-`node test/run.js` (51 tests) covers the parser, scope safety, payload
+`node test/run.js` (53 tests) covers the parser, scope safety, payload
 integrity, every protection pass, all presets, the fail-safe ladder, reproducible
 builds and the bundled 2,500-line library. When `lupa` is available each case is
 also **executed** and compared with the original output.

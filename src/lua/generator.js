@@ -3,15 +3,28 @@
 const { ObfuscatorError } = require('./errors');
 
 /**
- * Anti-tamper prelude. `debug.gethook()` returns the active hook (Lua 5.1+
- * returns hook, mask, count), so a hooked/step-debugged session aborts before
- * any real work happens.
+ * Anti-debug prelude.
+ *
+ * Two deliberate refinements over a naive "any hook means tampering" check:
+ *
+ * 1. Only a *line* hook aborts. `debug.gethook()` returns (hook, mask, count);
+ *    a stepper installs a line hook (`mask` contains "l"), while profilers,
+ *    frame grabbers and benchmarkers use a call/return hook with a large count.
+ *    Aborting on those killed legitimate hosts for no security benefit.
+ * 2. The abort raises a *catchable table* rather than a bare string, so a host
+ *    can `pcall` the chunk and show its own message. Abrupt string errors are
+ *    indistinguishable from a genuinely broken script.
+ *
+ * This is advisory: it raises the cost of interactive step-debugging and
+ * nothing more. It is not authoritative and must not be used to enforce rules.
  */
 const SELF_DEFEND = `do
 local d=rawget(_G,"debug")
 if d and d.gethook then
-  local ok=pcall(d.gethook)
-  if ok and d.gethook()~=nil then error("integrity check failed",0) end
+  local ok,h,m=pcall(d.gethook)
+  if ok and h~=nil and type(m)=="string" and string.find(m,"l",1,true) then
+    error({code="E_DEBUG_HOOK",message="execution is being step-traced"},0)
+  end
 end
 end
 `;

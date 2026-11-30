@@ -80,6 +80,28 @@ function cffOnlyBuild(source) {
   };
 }
 
+/**
+ * Runs Lua in a runtime that still has the `debug` library, so the anti-debug
+ * guard can be exercised. The standard runner deliberately strips `debug`, so
+ * this is the only way to test that layer.
+ */
+function runLuaRaw(code) {
+  const script = [
+    'import json,sys,lupa',
+    'lua=lupa.LuaRuntime(unpack_returned_tuples=True)',
+    'req=json.loads(sys.stdin.read())',
+    'try: out=lua.execute(req["code"])',
+    'except Exception as e: out="ERR "+str(e)',
+    'sys.stdout.write(str(out))',
+  ].join('\n');
+  const res = require('child_process').spawnSync('python3', ['-c', script], {
+    input: JSON.stringify({ code }),
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  return (res.stdout || '') + (res.stderr || '');
+}
+
 const hasLua = luaAvailable();
 
 console.log(`\nARC3USX obfuscator test suite (behavioural checks: ${hasLua ? 'on' : 'OFF — pip install lupa'})\n`);
@@ -361,6 +383,31 @@ test('opaque guards and junk keep behaviour identical', () => {
   assertBehaviourPreserved(src, { junk: 5, opaque: 3 }, 'junk+opaque');
 });
 
+test('anti-debug ignores benign hooks and aborts only on a line hook', () => {
+  if (!hasLua) return;
+  const code = obfuscate('print("alive")', { seed: 'hooks' }).code;
+  const probeFor = (setup) => [
+    `local real=load(${JSON.stringify(code)},'chunk')`,
+    setup,
+    'local ok,err=pcall(real)',
+    "if ok then print('ran')" ,
+    "elseif type(err)=='table' then print('caught', tostring(err.code))",
+    "else print('bare', tostring(err)) end",
+  ].filter(Boolean).join('\n');
+
+  // A normal run and benign profiling hooks must not be disturbed.
+  for (const setup of ['', "debug.sethook(function() end,'cr',1000)", "debug.sethook(function() end,'',100000)"]) {
+    const out = runLuaRaw(probeFor(setup));
+    assert(/ran/.test(out), `benign hook aborted the chunk: ${out.slice(0, 120)}`);
+    assert(/alive/.test(out), `chunk did not run: ${out.slice(0, 120)}`);
+  }
+
+  // A line hook (stepping) must abort with a catchable table, not a string.
+  const stepped = runLuaRaw(probeFor("debug.sethook(function() end,'l',0)"));
+  assert(/caught\s+E_DEBUG_HOOK/.test(stepped), `expected catchable table, got: ${stepped.slice(0, 160)}`);
+  assert(!/bare/.test(stepped), 'anti-debug still raises a bare string error');
+});
+
 test('every protection is on and cannot be disabled by a caller', () => {
   const weakened = {
     strings: 'keep', numbers: 'plain', names: 'hex', constants: 'off',
@@ -389,12 +436,13 @@ test('a normal build uses every layer', () => {
   assert(result.stats.virtualizedBlocks > 0, 'no virtualization');
   assert(result.stats.constantsStored > 0, 'no split constants');
   assert(result.stats.stringsInPayload > 0, 'no encrypted strings');
-  assert(result.code.includes('integrity check failed'), 'anti-debug layer missing');
+  assert(result.code.includes('E_DEBUG_HOOK'), 'anti-debug layer missing');
 });
 
-test('self-defend refuses to run under a debug hook', () => {
-  const { result } = assertBehaviourPreserved('print("hi")', { selfDefend: true }, 'self-defend');
-  assert(result.code.includes('integrity check failed'), 'self-defend prelude missing');
+test('the anti-debug prelude is present in every build', () => {
+  const { result } = assertBehaviourPreserved('print("hi")', {}, 'self-defend');
+  assert(result.code.includes('E_DEBUG_HOOK'), 'anti-debug prelude missing');
+  assert(result.code.includes('rawget(_G,"debug")'), 'prelude does not survive a stripped _G.debug');
 });
 
 test('fail-safe ladder validates every build', () => {
