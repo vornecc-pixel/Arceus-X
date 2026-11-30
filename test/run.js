@@ -477,6 +477,41 @@ print(s, n * 2)
   assert(result.code.includes('__H['), 'handler table missing');
 });
 
+test('opcodes are encoded, not stored as raw handler keys', () => {
+  const src = 'local a=5 local b=7 print(a*b)';
+  let checked = 0;
+  for (const seed of ['e1', 'e2', 'e3', 'e4']) {
+    const { code } = obfuscate(src, { seed });
+    const keys = new Set([...code.matchAll(/__H\[(\d+)\]/g)].map((m) => Number(m[1])));
+    const tables = [...code.matchAll(/local __b\d+=\{([^}]*)\}/g)].map((m) => m[1]);
+    assert(tables.length > 0, `no bytecode table for seed ${seed}`);
+    for (const t of tables) {
+      const nums = t.split(',').map(Number);
+      for (let i = 0; i < nums.length; i += 4) {
+        checked++;
+        assert(Number.isInteger(nums[i]) && nums[i] >= 1,
+          `bytecode has an invalid opcode at quad ${i} (seed ${seed})`);
+        assert(!keys.has(nums[i]),
+          `raw opcode ${nums[i]} stored verbatim — encoding not applied (seed ${seed})`);
+      }
+    }
+    assert(code.includes('%4099'), 'no opcode decode step emitted');
+  }
+  assert(checked > 20, 'too few opcodes checked');
+});
+
+test('opcode encoding survives jumps, calls and returns', () => {
+  const src = [
+    'local n = 0',
+    'for i = 1, 5 do',
+    '  if i % 2 == 0 then n = n + i else n = n - 1 end',
+    'end',
+    'local function f(a, b) return a > b and a or b end',
+    'print(n, f(3, 9))',
+  ].join('\n');
+  assertBehaviourPreserved(src, {}, 'encoded-jumps');
+});
+
 test('opcode mapping differs per build (O2M handler mapping)', () => {
   const src = 'local a = 1\nlocal b = a + 1\nprint(b)';
   const one = obfuscate(src, { seed: 'one' }).code;

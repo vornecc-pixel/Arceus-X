@@ -48,7 +48,7 @@ Obfuscate a file from the terminal:
 node src/cli.js ARC3USX.lua -o build/ARC3USX.lua --verify
 ```
 
-Run the test suite (53 tests, including behavioural equivalence):
+Run the test suite (55 tests, including behavioural equivalence):
 
 ```bash
 node test/run.js
@@ -102,6 +102,38 @@ virtualized blocks, 10.7k VM instructions, ~4.1× size, ~200–300 ms build time
 Want a lighter build for a per-frame hot path? That is a code-architecture
 decision, not a flag: keep the hot function small and outside the blocks you
 obfuscate, or ship two modules.
+
+### Opcode encoding (per build)
+
+A permuted handler table alone is not enough: if the bytecode stores the raw
+handler key, a reader can map every instruction by grouping identical first
+operands — the permutation never has to be broken.
+
+Each build therefore stores
+
+```
+stored = 1 + ((permuted_op * mul + shift) % 4099)
+```
+
+and the dispatcher inverts it in place:
+
+```lua
+while V.p~=0 do V.p=__H[((b[V.p]-1-<shift>)%4099)*<inv>%4099](V) end
+```
+
+`mul` is chosen coprime with the prime 4099 so an inverse exists; `inv` is
+computed with the extended Euclidean algorithm at build time. The `+1` keeps
+every stored value in `1..4099`, because a `0` written into a Lua table literal
+is an empty slot and breaks the bytecode table.
+
+Verified across builds: **0 of 150 opcode slots** equal a handler key, and the
+value ranges differ per build (e.g. `252-3926`, `92-3719`).
+
+What this does and does not buy: the inverse is necessarily in the output, so
+this is not secrecy. It removes the free decode that made a bytecode dump
+readable before any semantics were analysed, and it makes a deobfuscator
+build-specific. Operand *values* (registers, constants, jump targets) are still
+plain integers; encoding those is the next step and is not implemented.
 
 ## Hardening audit (what this tool can and cannot do for you)
 
@@ -450,14 +482,14 @@ src/
     styles.css
     app.js            UI logic (no framework, no build step)
 test/
-  run.js              53 tests, incl. behavioural equivalence
+  run.js              55 tests, incl. behavioural equivalence
   lua_runner.py       sandboxed Lua execution helper (python3 + lupa)
 deploy/               nginx + systemd examples
 ```
 
 ## Tests
 
-`node test/run.js` (53 tests) covers the parser, scope safety, payload
+`node test/run.js` (55 tests) covers the parser, scope safety, payload
 integrity, every protection pass, all presets, the fail-safe ladder, reproducible
 builds and the bundled 2,500-line library. When `lupa` is available each case is
 also **executed** and compared with the original output.

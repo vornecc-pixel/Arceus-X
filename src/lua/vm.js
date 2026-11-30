@@ -27,6 +27,16 @@
 
 const { ObfuscatorError } = require('./errors');
 
+/**
+ * Opcodes are stored as 1 + (op * mul + shift) % OPCODE_MOD, per build.
+ *
+ * The +1 is not cosmetic: % can yield 0, and a 0 written into a Lua table
+ * literal produces an *empty slot* (`{,1,2}` is a syntax error, and `{0}` is a
+ * sparse table), so the bytecode table would break. Keeping the encoded value
+ * in 1..MOD also keeps it a dense array.
+ */
+const OPCODE_MOD = 4099;
+
 // Canonical opcode ids. Only used at compile time; the emitted program uses a
 // per-build permutation of these numbers.
 const OP = {
@@ -92,6 +102,9 @@ class Program {
     this.regs = 0;
     this.usedOps = new Set();
     this.opCount = 0;
+    this.opMul = 1;                 // set per build by VMRuntime
+    this.opShift = 0;
+    this.opPerm = null;
   }
 
   reg() { this.regs += 1; return this.regs; }
@@ -105,10 +118,46 @@ class Program {
     return index;
   }
 
+  /**
+   * Encodes an opcode for the target build.
+   *
+   * The raw permutation (`__H[opcode]`) is what a reader sees first, and it
+   * makes the mapping readable straight off the bytecode table: find two
+   * instructions with the same first number and you have a candidate opcode.
+   * Each build therefore applies an affine transform over a prime modulus,
+   * plus a per-build multiplier:
+   *
+   *     stored = (opcode * mul + shift) % MOD
+   *
+   * The dispatcher decodes with the matching inverse, emitted once per build.
+   * This is not secret (the inverse is in the output, as it must be) — it
+   * removes the free `b[V.p]` -> handler key lookup that would otherwise let a
+   * dump be decoded before any semantics are analysed.
+   */
+  /**
+   * @param {number} mul    multiplier, coprime with OPCODE_MOD
+   * @param {number} shift  additive offset
+   * @param {object} perm   canonical opcode -> permuted opcode for this build
+   *
+   * The permutation is applied first, then the affine encoding: handlers are
+   * keyed by the permuted value, so encoding the canonical value would decode
+   * to a key that does not exist in __H.
+   */
+  setOpcodeCodec(mul, shift, perm) {
+    this.opMul = mul;
+    this.opShift = shift;
+    this.opPerm = perm || null;
+  }
+
+  encodeOpcode(op) {
+    const permuted = this.opPerm ? this.opPerm[OP[op]] : OP[op];
+    return 1 + (((permuted * this.opMul) + this.opShift) % OPCODE_MOD);
+  }
+
   emit(op, a, b, c) {
     this.opCount += 1;
     this.usedOps.add(op);
-    this.code.push(OP[op], a | 0, b | 0, c | 0);
+    this.code.push(this.encodeOpcode(op), a | 0, b | 0, c | 0);
     return this.code.length - 4; // index of the op slot
   }
 
@@ -572,16 +621,57 @@ function handlers(map, rng, flags) {
   return parts.join('\n');
 }
 
+/** gcd, used to pick a multiplier that has a modular inverse. */
+function gcd(a, b) {
+  while (b) { [a, b] = [b, a % b]; }
+  return a;
+}
+
+/** x*y mod m without exceeding 2^53 (both factors < 4099, so this is safe). */
+function mulmod(a, b, m) {
+  return (a * b) % m;
+}
+
+/** Modular inverse via the extended Euclidean algorithm. */
+function modInverse(a, m) {
+  let [oldR, r] = [a % m, m];
+  let [oldS, s] = [1, 0];
+  while (r !== 0) {
+    const q = Math.floor(oldR / r);
+    [oldR, r] = [r, oldR - q * r];
+    [oldS, s] = [s, oldS - q * s];
+  }
+  return ((oldS % m) + m) % m;
+}
+
 class VMRuntime {
   constructor(rng) {
     this.rng = rng;
     this.map = opcodeMap(rng);
     this.canon = {};
     for (const name of Object.keys(OP)) this.canon[OP[name]] = this.map[name];
+
+    // Per-build opcode codec: stored = (op * mul + shift) % MOD.
+    // `mul` must be coprime with MOD or the transform is not invertible.
+    let mul = 0;
+    for (let i = 0; i < 64; i++) {
+      const candidate = 2 + Math.floor(rng() * (OPCODE_MOD - 2));
+      if (gcd(candidate, OPCODE_MOD) === 1) { mul = candidate; break; }
+    }
+    if (!mul) mul = 2; // MOD is prime, so any value below it is coprime
+    this.opMul = mul;
+    this.opShift = Math.floor(rng() * OPCODE_MOD);
+    this.inv = modInverse(this.opMul, OPCODE_MOD);
+
     this.bitwise = false;
     this.cached = null;
     this.used = false;
     this.blocks = 0;
+  }
+
+  /** Handed to each Program so emit() stores the encoded opcode. */
+  codec() {
+    return { mul: this.opMul, shift: this.opShift, perm: this.canon };
   }
 
   markBitwise() { this.bitwise = true; }
@@ -595,7 +685,9 @@ class VMRuntime {
         'local __H={}',
         'local function __vm(r,k,b)',
         'local V={r=r,k=k,b=b,p=1}',
-        'while V.p~=0 do V.p=__H[b[V.p]](V) end',
+        // Decode: stored = 1 + ((op*mul+shift) % MOD), so
+        //   op = ((stored-1-shift) % MOD) * inv % MOD
+        `while V.p~=0 do V.p=__H[((b[V.p]-1-${this.opShift})%${OPCODE_MOD})*${this.inv}%${OPCODE_MOD}](V) end`,
         'return V.v',
         'end',
         handlers(this.map, this.rng, { bitwise: this.bitwise }),
@@ -626,6 +718,12 @@ function virtualizeBlock(statements, deps, limits) {
   const maxOps = limitsIn.maxOps || 400;
 
   const compiler = new Compiler();
+  // Bind the build's opcode codec before anything is emitted, so every quad
+  // (including jump patch slots) uses this build's encoding.
+  if (deps.runtime && deps.runtime.codec) {
+    const c = deps.runtime.codec();
+    compiler.p.setOpcodeCodec(c.mul, c.shift, c.perm);
+  }
   try {
     for (const stmt of list) compiler.statement(stmt);
   } catch (err) {
@@ -644,11 +742,10 @@ function virtualizeBlock(statements, deps, limits) {
     if (LUAU_ONLY.has(op)) deps.runtime.markBitwise();
   }
 
-  const bytecode = [];
-  for (let i = 0; i < program.code.length; i += 4) {
-    bytecode.push(deps.runtime.canon[program.code[i]],
-      program.code[i + 1], program.code[i + 2], program.code[i + 3]);
-  }
+  // The program already stores opcodes in this build's *final* encoding, so the
+  // quads are copied verbatim. (Mapping through `canon` here would look up
+  // encoded numbers in a canonical->permuted table and yield nil.)
+  const bytecode = program.code.slice();
 
   const constants = program.constants.map((value) => {
     if (typeof value === 'string') return deps.strRef(value);
