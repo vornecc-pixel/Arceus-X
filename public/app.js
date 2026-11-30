@@ -26,7 +26,10 @@ const els = {
   alert: $('alert'),
   junkVal: $('junkVal'),
   optJunk: $('optJunk'),
+  opaqueVal: $('opaqueVal'),
+  optOpaque: $('optOpaque'),
   hint: $('hint'),
+  ladderNote: $('ladderNote'),
 };
 
 const SAMPLE = `-- ARC3USX example: what an obfuscated chunk looks like
@@ -92,7 +95,46 @@ function optionState() {
     wrapFunction: $('optWrap').checked,
     globals: $('optGlobals').checked,
     banner: $('optBanner').checked,
+    flatten: $('optFlatten').value,
+    constants: $('optConstants').value,
+    indirect: $('optIndirect').value,
+    opaque: Number($('optOpaque').value),
+    selfDefend: $('optSelfDefend').checked,
   };
+}
+
+// Protection presets mirror src/lua/engine.js PRESETS.
+const PRESETS = {
+  light: { strings: 'table', names: 'hex', numbers: 'hex', flatten: 'off', constants: 'off', junk: 0, opaque: 0, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false },
+  balanced: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false },
+  strong: { strings: 'encrypted', names: 'hex', numbers: 'hex', flatten: 'full', constants: 'split', junk: 6, opaque: 2, wrapFunction: true, globals: false, indirect: 'off', selfDefend: false },
+  max: { strings: 'encrypted', names: 'letters', numbers: 'hex', flatten: 'full', constants: 'split', junk: 14, opaque: 4, wrapFunction: true, globals: false, indirect: 'read', selfDefend: false },
+};
+
+function applyPreset(name) {
+  const preset = PRESETS[name];
+  if (!preset) return;
+  $('optStrings').value = preset.strings;
+  $('optNames').value = preset.names;
+  $('optNumbers').value = preset.numbers;
+  $('optFlatten').value = preset.flatten;
+  $('optConstants').value = preset.constants;
+  $('optIndirect').value = preset.indirect;
+  $('optWrap').checked = preset.wrapFunction;
+  $('optGlobals').checked = preset.globals;
+  $('optSelfDefend').checked = preset.selfDefend;
+  $('optJunk').value = preset.junk;
+  $('optOpaque').value = preset.opaque;
+  els.junkVal.textContent = preset.junk;
+  els.opaqueVal.textContent = preset.opaque;
+  markPreset(name);
+  syncHash();
+}
+
+function markPreset(name) {
+  for (const btn of document.querySelectorAll('.preset')) {
+    btn.classList.toggle('active', btn.dataset.preset === name);
+  }
 }
 
 function readOptionsFromHash() {
@@ -110,6 +152,11 @@ function readOptionsFromHash() {
     if (typeof cfg.globals === 'boolean') $('optGlobals').checked = cfg.globals;
     if (typeof cfg.banner === 'boolean') $('optBanner').checked = cfg.banner;
     if (typeof cfg.verify === 'boolean') $('optVerify').checked = cfg.verify;
+    if (cfg.flatten) $('optFlatten').value = cfg.flatten;
+    if (cfg.constants) $('optConstants').value = cfg.constants;
+    if (cfg.indirect) $('optIndirect').value = cfg.indirect;
+    if (typeof cfg.opaque === 'number') { $('optOpaque').value = cfg.opaque; }
+    if (typeof cfg.selfDefend === 'boolean') $('optSelfDefend').checked = cfg.selfDefend;
   } catch {
     /* ignore malformed hash */
   }
@@ -187,6 +234,7 @@ async function run() {
     els.copyOut.disabled = false;
     els.downloadOut.disabled = false;
     renderStats(data.stats, data.verification);
+    renderLadder(data.attempts, data.stats);
   } catch (err) {
     showAlert(`Network error: ${err.message}`);
   } finally {
@@ -197,6 +245,20 @@ async function run() {
   }
 }
 
+function renderLadder(attempts, stats) {
+  const note = els.ladderNote;
+  if (!attempts || attempts.length === 0) { note.hidden = true; return; }
+  if (attempts.length === 1) {
+    note.hidden = false;
+    note.textContent = stats.validated === false
+      ? 'Compile check unavailable (no Lua interpreter on the server) — output was not validated.'
+      : 'Compiled and validated with a real Lua interpreter before being returned.';
+    return;
+  }
+  note.hidden = false;
+  note.textContent = `Protection was reduced until the output compiled: ${attempts.join(' → ')}`;
+}
+
 function renderStats(stats, verification) {
   els.statsPanel.hidden = false;
   els.statGrid.replaceChildren();
@@ -205,6 +267,8 @@ function renderStats(stats, verification) {
     ['Input', bytes(stats.inputBytes), ''],
     ['Output', bytes(stats.outputBytes), `${stats.ratio}×`],
     ['Local variables renamed', String(stats.localsRenamed), ''],
+    ['Blocks flattened', String(stats.flattenedBlocks || 0), 'CFF'],
+    ['Constants split', String(stats.constantsStored || 0), ''],
     ['Strings in payload', String(stats.stringsInPayload), stats.stringsSkipped ? `${stats.stringsSkipped} kept` : ''],
     ['Globals left intact', String(stats.globalsUsed), ''],
     ['Time', `${stats.elapsedMs} ms`, ''],
@@ -346,7 +410,11 @@ els.resetOptions.addEventListener('click', () => {
   $('optGlobals').checked = false;
   $('optVerify').checked = true;
   $('optBanner').checked = false;
-  els.junkVal.textContent = '0';
+  els.junkVal.textContent = '6';
+  els.optJunk.value = 6;
+  els.opaqueVal.textContent = '2';
+  els.optOpaque.value = 2;
+  applyPreset('strong');
   syncHash();
 });
 els.optJunk.addEventListener('input', () => {
@@ -355,10 +423,21 @@ els.optJunk.addEventListener('input', () => {
 for (const el of document.querySelectorAll('select, input[type="checkbox"], input[type="text"]')) {
   el.addEventListener('change', syncHash);
 }
+for (const btn of document.querySelectorAll('.preset')) {
+  btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+}
 
 // ---- boot ------------------------------------------------------------------
 readOptionsFromHash();
 els.junkVal.textContent = els.optJunk.value;
+els.opaqueVal.textContent = els.optOpaque.value;
+for (const el of [els.optJunk, els.optOpaque]) {
+  el.addEventListener('input', () => {
+    markPreset(null);
+    els.junkVal.textContent = els.optJunk.value;
+    els.opaqueVal.textContent = els.optOpaque.value;
+  });
+}
 updateInCounter();
 checkHealth();
 setInterval(checkHealth, 30000);

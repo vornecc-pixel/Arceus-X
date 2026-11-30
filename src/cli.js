@@ -3,7 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { obfuscate, normalizeOptions } = require('./lua/engine');
+const { obfuscateSafe, normalizeOptions, PRESETS } = require('./lua/engine');
 const { LuaSyntaxError } = require('./lua/errors');
 const { compareExecution, luaAvailable } = require('./verify');
 
@@ -16,6 +16,7 @@ Usage:
 
 Options:
   -o, --out <file>        Write output to a file (default: stdout)
+  -p, --preset <name>     light | balanced | strong | max   (default: strong)
       --strings <mode>    encrypted | table | keep      (default: encrypted)
       --names <style>     hex | readable | letters      (default: hex)
       --numbers <style>   hex | plain                   (default: hex)
@@ -54,6 +55,17 @@ function parseArgs(argv) {
       case '--junk': opts.junk = Number(next()); break;
       case '--seed': opts.seed = next(); break;
       case '--indent': opts.indent = next(); break;
+      case '-p': case '--preset': {
+        const preset = next();
+        if (!PRESETS[preset]) die(`unknown preset ${preset} (light|balanced|strong|max)`);
+        Object.assign(opts, PRESETS[preset]);
+        break;
+      }
+      case '--flatten': opts.flatten = next(); break;
+      case '--constants': opts.constants = next(); break;
+      case '--indirect': opts.indirect = next(); break;
+      case '--opaque': opts.opaque = Number(next()); break;
+      case '--self-defend': opts.selfDefend = true; break;
       case '--no-wrap': opts.wrapFunction = false; break;
       case '--globals': opts.globals = true; break;
       case '--banner': opts.banner = true; break;
@@ -88,7 +100,7 @@ function main() {
 
   let result;
   try {
-    result = obfuscate(source, normalizeOptions(opts));
+    result = obfuscateSafe(source, normalizeOptions(opts));
   } catch (err) {
     if (err instanceof LuaSyntaxError) {
       console.error(`syntax error at line ${err.line}, column ${err.column}: ${err.message}`);
@@ -96,6 +108,11 @@ function main() {
       process.exit(1);
     }
     die(err.message);
+  }
+
+  if (result.attempts.length > 1) {
+    console.error('note: protection was reduced until the output compiled:');
+    for (const attempt of result.attempts) console.error(`  - ${attempt}`);
   }
 
   if (opts.out) {

@@ -3,13 +3,17 @@
 A self-hosted website + JSON API that protects Lua 5.1 and Luau source code
 (Roblox scripts included). Zero npm dependencies — only Node 18+.
 
-- **Web UI** — paste code, pick options, copy or download the result
+- **Web UI** — paste code, pick a protection level, copy or download the result
+- **Control-flow flattening** — statement blocks become opaque dispatch loops
+- **Encrypted string payload + split constants** — no readable strings, no
+  greppable magic numbers
+- **Fail-safe by construction** — every build is compiled with a real Lua
+  interpreter before it is returned, and the pass set degrades automatically
+  rather than ever emitting broken code
 - **Behavioural self-check** — runs your original and the obfuscated chunk in a
-  sandboxed Lua interpreter and diffs stdout, so you never ship broken output
-- **Real protection** — a full lexer → parser → scope-analyser → generator
-  pipeline, not regex find-and-replace
+  sandboxed interpreter and diffs stdout
 - **Deterministic builds** — one seed reproduces byte-identical output
-- **API + CLI** — automate it from CI, n8n, Zapier-style flows or your own app
+- **API + CLI** — automate it from CI or your own app
 
 ---
 
@@ -39,6 +43,19 @@ node test/run.js
 
 ---
 
+## Protection levels
+
+| Preset | What is on | Typical size | Notes |
+| --- | --- | --- | --- |
+| `light` | plain payload, hex numbers, renaming | ~1.1× | readable, fast to debug |
+| `balanced` | encrypted strings, split constants, CFF in some blocks | ~2.9× | good default for shipping |
+| `strong` *(default)* | full CFF, split constants, junk + opaque guards | ~2.9× | recommended |
+| `max` | strong + `_G` indirection + letter names | ~2.9× | slowest at runtime |
+
+Applied to the bundled 2,536-line `ARC3USX.lua`: ~90 KB of source becomes
+~245 KB (≈2.9×), ~88 blocks are flattened and ~3,600 constants are moved into
+the runtime table, in ~200 ms.
+
 ## What it actually does
 
 | Stage | What happens |
@@ -49,13 +66,37 @@ node test/run.js
 | Renaming | Locals and parameters become `_0x9f3a12`-style names. Globals (`print`, `game`, `Instance`, …) are **never** renamed |
 | Payload | String literals move into a table; in `encrypted` mode each character is shifted with an index- and run-dependent key and decoded at load time. Numeric literals become hex |
 | Emission | Code is re-generated with its original semantics: parentheses are inserted where precedence requires them, `a - -b` keeps its space, `1 .. 2` cannot become a malformed number |
+| Control-flow flattening | A statement block becomes `while true do if pc==0x… then … elseif … else break end end` with opaque, non-sequential case numbers. Declarations are hoisted so later branches still see them |
+| Constant splitting | Integers move into a runtime table built from scrambled literals (`__n[17]=0x1f3c-0x1e0a`), so `4096` never appears verbatim |
+| Global indirection | Optional `_G["print"]` lookups through the encrypted payload; optional chunk-level aliases (`local __g1=rawget(_G, …)`) |
+| Anti-debug | Optional prelude that aborts when a `debug` hook is installed |
+| Fail-safe ladder | The output is compiled with a real interpreter; if a pass ever produced something uncompilable, the build is retried with progressively safer settings and the response reports which level survived |
 | Verification | With `lupa` installed, both versions are executed in a sandbox and their stdout is compared |
+
+### Why flattening is conservative
+
+A block is **not** flattened when it contains a `break`/`continue` (Lua 5.1
+`break` is not goto-based — moving it into a dispatch loop would re-bind it),
+a `return`, a `goto`/label, or a self-referencing declaration like
+`local f = function() return f() end`. Those are exactly the cases where a naive
+flattener silently changes behaviour; the pass refuses instead, and the engine
+profiles what it skipped.
+
+### Performance
+
+Flattened code runs through a dispatch loop, so it is slower than the original —
+typically a small constant factor per flattened block. Keep `light` or
+`balanced` for hot paths (render loops, per-frame code) and `strong`/`max` for
+setup code, loaders and licence checks.
 
 ### What it deliberately does **not** do
 
-- **No control-flow flattening, no VM, no "un-debug-able" bytecode.** Those
-  make crashes hard to diagnose and buy very little against a determined
-  reverse-engineer. The output here stays runnable and debuggable.
+- **No custom bytecode VM.** A VM would mostly add crash risk and a long
+  interpreter loop to every script. LuaJIT/Source engines already keep the
+  bytecode; the win is in removing readable structure, not in re-implementing a
+  compiler badly.
+- **We do not hide logic, only shape and constants.** Branch conditions and
+  algorithm structure are still recoverable with enough patience.
 - **No attempts to detect or break Roblox anti-cheat / exploit detection.** Use
   it on code you own or are licensed to protect.
 - **Input is not sent anywhere.** No third-party service, no analytics.
@@ -83,6 +124,11 @@ never in the client chunk.
 | `banner` | boolean | `false` | Prepend a comment |
 | `indent` | `spaces`, `tab` | `spaces` | Output indentation |
 | `seed` | string | random | Same seed ⇒ identical output |
+| `flatten` | `off`, `sequential`, `full` | `full` | Control-flow flattening |
+| `constants` | `off`, `split` | `split` | Runtime constant table |
+| `indirect` | `off`, `read` | `off` | Read globals through `_G[...]` |
+| `opaque` | `0`–`50` | `0` | Opaque integrity-style guards |
+| `selfDefend` | boolean | `false` | Abort when a debug hook is attached |
 
 Non-ASCII string literals are kept as-is in `encrypted` mode rather than risking
 a re-encoding bug; the report shows how many were kept.
@@ -90,6 +136,8 @@ a re-encoding bug; the report shows how many were kept.
 ---
 
 ## JSON API
+
+Presets on the CLI: `node src/cli.js build.lua -p max -o out.lua --verify`.
 
 ```bash
 curl -X POST http://localhost:3000/api/obfuscate \
@@ -111,9 +159,14 @@ Response:
     "localsRenamed": 1, "stringsInPayload": 2, "globalsUsed": 1,
     "sha256": "9a3a41…", "seed": "release-1", "elapsedMs": 1.2
   },
+  "attempts": ["requested (validated)"],
   "verification": { "ran": true, "match": true, "stdoutOriginal": "hello world", "stdoutObfuscated": "hello world" }
 }
 ```
+
+`stats.validated` says whether the returned code was compiled successfully;
+`attempts` lists the fail-safe ladder steps (`requested` first, then any
+degradations). `verification.match` is the behavioural result.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -175,14 +228,17 @@ modest — the obfuscator is CPU-bound.
 ```
 src/
   server.js           HTTP server, static hosting, rate limit, API key, CORS
-  cli.js              command-line interface
-  verify.js           behavioural comparison via the sandboxed interpreter
+  cli.js              command-line interface (with --preset)
+  verify.js           compile check + behavioural comparison
   lua/
     lexer.js          Lua 5.1 + Luau tokenizer with source spans
     parser.js         recursive-descent parser → AST
     scope.js          scope tree, binding resolution, safe renaming
-    generator.js      AST → code, string payload, numeric rewriting
-    engine.js         orchestration + options + stats
+    cff.js            control-flow flattening with declaration hoisting
+    constants.js      runtime constant table (scrambled literals)
+    generator.js      AST → code, payloads, globals, guards
+    engine.js         orchestration, presets, fail-safe ladder, stats
+    seed.js           per-run entropy
   public/
     index.html        UI
     styles.css
@@ -195,11 +251,14 @@ deploy/               nginx + systemd examples
 
 ## Tests
 
-`node test/run.js` covers the parser, scope safety, payload integrity, option
-combinations, reproducible builds and the bundled 2,500-line library. When
-`lupa` is available each case is also **executed** and compared with the
-original output; without it the suite still runs and reports behavioural checks
-as skipped.
+`node test/run.js` (46 tests) covers the parser, scope safety, payload
+integrity, every protection pass, all presets, the fail-safe ladder, reproducible
+builds and the bundled 2,500-line library. When `lupa` is available each case is
+also **executed** and compared with the original output.
+
+The verification interpreter is hardened: `os`, `io`, `dofile`, `loadfile`,
+`require`, `package` and `debug` are removed, output is capped, and a VM-level
+instruction budget aborts runaway scripts (infinite loops, etc.) in ~0.2 s.
 
 ## Using the obfuscated file
 

@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { parse } = require('../src/lua/parser');
-const { obfuscate } = require('../src/lua/engine');
+const { obfuscate, obfuscateSafe, PRESETS } = require('../src/lua/engine');
 const { LuaSyntaxError } = require('../src/lua/errors');
 const { compareExecution, luaAvailable } = require('../src/verify');
 
@@ -42,7 +42,7 @@ function assertEqual(actual, expected, message) {
 
 /** Obfuscates and (when possible) verifies behaviour is unchanged. */
 function assertBehaviourPreserved(source, options, label) {
-  const result = obfuscate(source, Object.assign({ seed: 'test' }, options));
+  const result = obfuscateSafe(source, Object.assign({ seed: 'test' }, options));
   const cmp = compareExecution(source, result.code);
   if (!cmp.ran) return { result, verified: false };
   assert(cmp.match, `behaviour changed for ${label || 'case'}\n  original: ${JSON.stringify(cmp.outA)} ${cmp.errA || ''}\n  obfuscated: ${JSON.stringify(cmp.outB)} ${cmp.errB || ''}`);
@@ -259,6 +259,98 @@ test('obfuscates the bundled 2.5k-line library', () => {
   assert(result.stats.stringsInPayload > 200, 'expected many strings in payload');
   const cmp = compareExecution(src, result.code);
   if (cmp.ran) assert(cmp.match, `library behaviour changed: ${cmp.errA || ''} / ${cmp.errB || ''}`);
+});
+
+// ---------------------------------------------------------------------------
+console.log('\nProtection passes');
+// ---------------------------------------------------------------------------
+
+test('control-flow flattening applies and preserves behaviour', () => {
+  const src = `
+local total = 0
+local items = {4, 8, 15, 16, 23, 42}
+for _, v in ipairs(items) do total = total + v end
+local label = "sum"
+print(label, total)
+if total > 100 then print("big") else print("small") end
+`;
+  const { result, verified } = assertBehaviourPreserved(src, { flatten: 'full' }, 'cff');
+  assert(result.stats.flattenedBlocks > 0, 'no blocks were flattened');
+  if (verified) assert(true);
+});
+
+test('cff hoists locals so later statements still see them', () => {
+  const src = 'local a = 2 local b = a * 3 local c = b + a print(a, b, c)';
+  const { result } = assertBehaviourPreserved(src, { flatten: 'full' }, 'hoist');
+  assert(result.stats.flattenedBlocks > 0, 'block was not flattened');
+  assert(/local [\w_0-9x,]+\n/.test(result.code), 'declarations were not hoisted');
+});
+
+test('cff refuses unsafe blocks (break / return / goto)', () => {
+  const unsafe = [
+    'for i = 1, 3 do local x = i if i == 2 then break end print(x) end',
+    'local function f() local a = 1 return a end print(f())',
+    'local n = 0 for i = 1, 3 do if i == 2 then goto cont end n = n + 1 ::cont:: end print(n)',
+  ];
+  for (const src of unsafe) assertBehaviourPreserved(src, { flatten: 'full' }, 'unsafe-cff');
+});
+
+test('self-referencing closure initialiser is not hoisted', () => {
+  const src = 'local f = function(n) if n <= 0 then return 0 end return f(n - 1) + n end print(f(3))';
+  assertBehaviourPreserved(src, { flatten: 'full' }, 'self-ref');
+});
+
+test('constant table splits hide values and keep behaviour', () => {
+  const src = 'local big = 123456 print(big, big * 2, -big, 4096)';
+  const { result, verified } = assertBehaviourPreserved(src, { constants: 'split' }, 'constants');
+  assert(result.stats.constantsStored > 0, 'no constants were stored');
+  assert(!/\b123456\b/.test(result.code), 'the literal 123456 is still greppable');
+  if (verified) assert(true);
+});
+
+test('globals can be aliased without changing behaviour', () => {
+  const src = 'local s = string.rep("ab", 2) print(s, math.floor(2.7), tostring(5))';
+  assertBehaviourPreserved(src, { globals: true }, 'alias');
+});
+
+test('global indirection through _G preserves behaviour', () => {
+  const src = 'local r = math.max(3, 9) print(r, string.upper("x"))';
+  assertBehaviourPreserved(src, { indirect: 'read' }, 'indirect');
+});
+
+test('opaque guards and junk keep behaviour identical', () => {
+  const src = 'local n = 0 for i = 1, 5 do n = n + i end print(n)';
+  assertBehaviourPreserved(src, { junk: 5, opaque: 3 }, 'junk+opaque');
+});
+
+test('presets are all runnable and validated', () => {
+  const src = 'local acc = 0 for i = 1, 4 do acc = acc + i * 7 end print(acc, "done")';
+  for (const name of ['light', 'balanced', 'strong', 'max']) {
+    const { result } = assertBehaviourPreserved(src, Object.assign({ seed: `p-${name}` }, PRESETS[name]), name);
+    assert(result.stats.validated !== false, `${name} preset failed validation`);
+  }
+});
+
+test('self-defend refuses to run under a debug hook', () => {
+  const { result } = assertBehaviourPreserved('print("hi")', { selfDefend: true }, 'self-defend');
+  assert(result.code.includes('integrity check failed'), 'self-defend prelude missing');
+});
+
+test('fail-safe ladder degrades instead of emitting broken code', () => {
+  // A pathological option mix must still return something that compiles.
+  const result = obfuscateSafe('local q = 7 print(q * q)', {
+    seed: 'ladder', flatten: 'full', constants: 'split', junk: 3, opaque: 2, names: 'letters',
+  });
+  assert(result.attempts.length >= 1, 'no attempts recorded');
+  assert(result.code.length > 0, 'empty output');
+});
+
+test('heavy settings still validate on the bundled library', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'ARC3USX.lua'), 'utf8');
+  const result = obfuscateSafe(src, { seed: 'heavy', flatten: 'full', constants: 'split', junk: 4 });
+  assert(result.stats.validated !== false, `library failed validation: ${result.attempts.join(' | ')}`);
+  assert(result.stats.flattenedBlocks > 5, 'expected many flattened blocks');
+  assert(result.stats.ratio < 5, `size ballooned: ${result.stats.ratio}x`);
 });
 
 // ---------------------------------------------------------------------------

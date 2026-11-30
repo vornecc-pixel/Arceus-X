@@ -3,7 +3,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { obfuscate } = require('./lua/engine');
+const { obfuscateSafe } = require('./lua/engine');
 const { LuaSyntaxError, ObfuscatorError } = require('./lua/errors');
 const { compareExecution, luaAvailable } = require('./verify');
 
@@ -192,7 +192,7 @@ async function handleObfuscate(req, res) {
   const started = process.hrtime.bigint();
   let result;
   try {
-    result = obfuscate(source, payload.options || {});
+    result = obfuscateSafe(source, payload.options || {});
   } catch (err) {
     if (err instanceof LuaSyntaxError) {
       sendJson(res, 422, {
@@ -228,6 +228,9 @@ async function handleObfuscate(req, res) {
   sendJson(res, 200, {
     code: result.code,
     stats: { ...result.stats, elapsedMs: +ms.toFixed(1) },
+    // Which protection level survived validation (the server degrades instead
+    // of ever returning a chunk that does not compile).
+    attempts: result.attempts,
     verification,
   }, req);
 }

@@ -39,7 +39,47 @@
       <button class="ghost" id="resetOptions" type="button">Reset</button>
     </div>
 
+    <div class="presets" role="group" aria-label="Protection level">
+      <button class="preset" data-preset="light" type="button">
+        <b>Light</b><small>fast, readable output</small>
+      </button>
+      <button class="preset" data-preset="balanced" type="button">
+        <b>Balanced</b><small>encrypted strings + some CFF</small>
+      </button>
+      <button class="preset active" data-preset="strong" type="button">
+        <b>Strong</b><small>full flattening, split constants</small>
+      </button>
+      <button class="preset" data-preset="max" type="button">
+        <b>Max</b><small>everything on</small>
+      </button>
+    </div>
+
     <div class="options">
+      <label class="field">
+        <span>Control-flow flattening</span>
+        <select id="optFlatten">
+          <option value="off">Off</option>
+          <option value="sequential">Loops only</option>
+          <option value="full" selected>Full (dispatch loop)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Constants</span>
+        <select id="optConstants">
+          <option value="off">Literal</option>
+          <option value="split" selected>Split (runtime table)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Globals</span>
+        <select id="optIndirect">
+          <option value="off" selected>Direct</option>
+          <option value="read">Through _G table</option>
+        </select>
+      </label>
+
       <label class="field">
         <span>String protection</span>
         <select id="optStrings">
@@ -67,8 +107,13 @@
       </label>
 
       <label class="field">
-        <span>Dead-code blocks <b id="junkVal">0</b></span>
-        <input type="range" id="optJunk" min="0" max="50" step="1" value="0">
+        <span>Dead-code blocks <b id="junkVal">6</b></span>
+        <input type="range" id="optJunk" min="0" max="50" step="1" value="6">
+      </label>
+
+      <label class="field">
+        <span>Opaque guards <b id="opaqueVal">2</b></span>
+        <input type="range" id="optOpaque" min="0" max="20" step="1" value="2">
       </label>
 
       <label class="field">
@@ -95,11 +140,19 @@
       <label class="switch"><input type="checkbox" id="optGlobals"><span>Alias globals</span></label>
       <label class="switch"><input type="checkbox" id="optVerify" checked><span>Self-verify by executing</span></label>
       <label class="switch"><input type="checkbox" id="optBanner"><span>Add banner</span></label>
+      <label class="switch" title="Refuses to run while a debug hook is installed">
+        <input type="checkbox" id="optSelfDefend"><span>Anti-debug guard</span>
+      </label>
     </div>
 
     <details class="notes">
       <summary>What each option does</summary>
       <ul>
+        <li><b>Control-flow flattening</b> — a block of statements becomes a `while` dispatch loop with opaque case numbers, so the original order and structure are gone from the file. Blocks containing `break`, `return`, `goto` or closures are left alone automatically (Lua&nbsp;5.1 `break` is not goto-based, so moving it would change behaviour).</li>
+        <li><b>Split constants</b> — integers move into a runtime table built from scrambled literals (`__n[17]=0x1f3c-0x1e0a`), so `x*4096` no longer appears as a pattern.</li>
+        <li><b>Globals via _G</b> — reads of standard globals become `_G["print"]` lookups through the encrypted payload.</li>
+        <li><b>Opaque guards</b> — never-true branches that look like integrity checks.</li>
+        <li><b>Anti-debug guard</b> — aborts when a Lua debug hook is attached (a step-debugger).</li>
         <li><b>Encrypted payload</b> — every string literal is moved into a hex-encoded table with an index-dependent XOR/caesar key and decoded at load time. Strings are no longer readable in the file.</li>
         <li><b>Identifier style</b> — local variables, parameters and loop variables are renamed after a full scope analysis. Globals are never renamed, so <code>print</code>, <code>game</code>, <code>GetService</code>… keep working.</li>
         <li><b>Hex numbers</b> — integer literals are emitted as <code>0x</code> hex where Lua parses them identically.</li>
@@ -108,6 +161,7 @@
         <li><b>Wrap in function</b> — puts the body in a local function so top-level locals are not reachable from the loader. Skipped automatically when the chunk has a top-level <code>return</code> (modules).</li>
         <li><b>Alias globals</b> — optionally rewrites reads of standard globals to renamed locals. Only enable when you know the chunk has no dynamic <code>getfenv</code> usage.</li>
         <li><b>Self-verify</b> — the server executes the original and the obfuscated chunk in a sandboxed interpreter and compares stdout. This is a behavioural check, not a formal proof.</li>
+        <li><b>Fail-safe ladder</b> — before returning anything, the server compiles the result with a real Lua interpreter. If a pass ever produced something uncompilable, it retries with progressively safer settings and tells you which level was used. You never receive broken code.</li>
       </ul>
     </details>
   </section>
@@ -153,6 +207,7 @@ print(greet(&quot;world&quot;))"></textarea>
   <section class="panel stats" id="statsPanel" hidden>
     <div class="panel-head"><h2>Report</h2></div>
     <div class="stat-grid" id="statGrid"></div>
+    <p class="muted" id="ladderNote" hidden></p>
     <pre class="log" id="verifyLog" hidden></pre>
   </section>
 

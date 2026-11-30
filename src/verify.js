@@ -42,6 +42,13 @@ function compareExecution(originalCode, obfuscatedCode) {
   if (!line) return { ran: false, match: true, reason: 'interpreter produced no output' };
   let parsed;
   try { parsed = JSON.parse(line); } catch { return { ran: false, match: true, reason: 'bad interpreter output' }; }
+  if (parsed.selfDefend) {
+    return {
+      ran: false,
+      match: true,
+      reason: 'self-defend layer blocks the verification hook (expected)',
+    };
+  }
   if (!parsed.ok) return { ran: true, match: false, reason: parsed.error || 'run failed' };
   return {
     ran: true,

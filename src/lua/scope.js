@@ -191,6 +191,16 @@ class ScopeAnalyzer {
   func(node, scope) {
     const inner = new Scope(scope, node);
     node.scope = inner;
+    if (node.isMethod) {
+      // The implicit `self` of `function obj:method()` is a local, not a global.
+      // It cannot be renamed (Lua inserts the parameter itself), so its new
+      // name is its own name — but it must still *resolve*, otherwise passes
+      // like global indirection would rewrite it to _G["self"].
+      const selfBinding = this.newBinding('self', 'param', inner, node);
+      selfBinding.newName = 'self';
+      selfBinding.fixed = true;   // never passed through the name pool
+      inner.declare(selfBinding);
+    }
     node.paramBindings = node.params.map((p) => {
       const b = this.newBinding(p.name, 'param', inner, node);
       p.binding = b;
@@ -333,30 +343,28 @@ function applyRenames(chunk, analyzer, options) {
 
   // Deterministic order: bindings are created in source order.
   for (const b of analyzer.bindings) {
+    if (b.fixed) continue;            // e.g. the implicit `self`
     b.newName = pool.next(style);
   }
 
+  // Only locals are renamed here. Globals keep their source name and are
+  // optionally aliased later by the generator (which also emits the
+  // corresponding `local alias = rawget(_G, ...)` declarations). Doing it in
+  // both places produced identifiers that were referenced but never declared.
   walkStatements(chunk, (nameNode) => {
     if (nameNode.binding && nameNode.binding.newName) {
       nameNode.identifier = nameNode.binding.newName;
-    } else if (!nameNode.binding && renameGlobals) {
-      nameNode.identifier = globalAlias(nameNode.name, pool);
     } else {
       nameNode.identifier = nameNode.name;
     }
   });
+  void renameGlobals;
 
   return { pool, bindings: analyzer.bindings };
 }
 
-const globalAliasCache = new Map();
-function globalAlias(name, pool) {
-  if (globalAliasCache.has(name)) return globalAliasCache.get(name);
-  const alias = pool.next('hex');
-  globalAliasCache.set(name, alias);
-  return alias;
-}
-function resetGlobalAliasCache() { globalAliasCache.clear(); }
+/** Kept for API compatibility; alias caches are now always per-run. */
+function resetGlobalAliasCache() {}
 
 function collectIdentifiers(node, out) {
   if (!node || typeof node !== 'object') return;

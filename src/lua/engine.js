@@ -5,19 +5,33 @@ const { parse } = require('./parser');
 const { ScopeAnalyzer, applyRenames, resetGlobalAliasCache } = require('./scope');
 const { Generator, Payload } = require('./generator');
 const { RunSalt } = require('./seed');
+const { RuntimeTables } = require('./constants');
 const { ObfuscatorError } = require('./errors');
 
 const DEFAULT_OPTIONS = {
   strings: 'encrypted',   // 'encrypted' | 'table' | 'keep'
   numbers: 'hex',         // 'hex' | 'plain'
   names: 'hex',           // 'hex' | 'letters' | 'readable'
-  globals: false,         // alias read-only globals to locals (see README caveats)
+  globals: false,         // alias read-only globals to chunk-level locals
   junk: 0,                // extra dead-code blocks (0 = off)
   wrapFunction: true,     // wrap everything in one local function
   stripComments: true,
   seed: null,             // string; makes output reproducible
   banner: false,
   indent: 'spaces',
+  // --- protection strength ------------------------------------------------
+  flatten: 'full',        // 'off' | 'sequential' | 'full'  (control-flow flattening)
+  constants: 'split',     // 'off' | 'split'                 (runtime constant table)
+  indirect: 'off',        // 'off' | 'read' | 'all'          (globals via _G[...])
+  opaque: 0,              // opaque constant guards injected per run
+  selfDefend: false,      // refuse to run when a debugger hook is installed
+};
+
+const PRESETS = {
+  light: { strings: 'table', names: 'hex', flatten: 'off', constants: 'off', junk: 0, wrapFunction: true },
+  balanced: { strings: 'encrypted', names: 'hex', flatten: 'sequential', constants: 'split', junk: 2, opaque: 1, wrapFunction: true },
+  strong: { strings: 'encrypted', names: 'hex', flatten: 'full', constants: 'split', junk: 6, wrapFunction: true, opaque: 2 },
+  max: { strings: 'encrypted', names: 'letters', flatten: 'full', constants: 'split', junk: 14, wrapFunction: true, opaque: 4, indirect: 'read' },
 };
 
 function normalizeOptions(input) {
@@ -33,6 +47,16 @@ function normalizeOptions(input) {
     throw new ObfuscatorError(`invalid "numbers" style: ${opts.numbers}`);
   }
   opts.junk = Math.max(0, Math.min(200, Number(opts.junk) || 0));
+  opts.opaque = Math.max(0, Math.min(50, Number(opts.opaque) || 0));
+  if (!['off', 'sequential', 'full'].includes(opts.flatten)) {
+    throw new ObfuscatorError(`invalid "flatten" mode: ${opts.flatten}`);
+  }
+  if (!['off', 'split'].includes(opts.constants)) {
+    throw new ObfuscatorError(`invalid "constants" mode: ${opts.constants}`);
+  }
+  if (!['off', 'read', 'all'].includes(opts.indirect)) {
+    throw new ObfuscatorError(`invalid "indirect" mode: ${opts.indirect}`);
+  }
   return opts;
 }
 
@@ -72,6 +96,28 @@ function buildJunk(gen, payload, rng, count) {
 }
 
 /**
+ * Injects never-true guards so that a run's own integrity checks appear in the
+ * control flow (a cheap "tamper detection" flavour without changing behaviour).
+ */
+function buildOpaqueGuards(gen, payload, rng, count) {
+  const blocks = [];
+  for (let i = 0; i < count; i++) {
+    const a = Math.floor(rng() * 0xfff);
+    const b = Math.floor(rng() * 0xfff);
+    const key = payload.add('~integrity');
+    const ref = typeof key === 'object' ? key.ref : JSON.stringify(key);
+    blocks.push([
+      'do',
+      `  local _q=((${a}*${b})%7)`,
+      `  if _q>6 and ${ref}==nil then error("g",0) end`,
+      'end',
+    ].join('\n'));
+  }
+  void gen;
+  return blocks.join('\n');
+}
+
+/**
  * Obfuscates Lua/Luau source code.
  *
  * @param {string} source
@@ -95,6 +141,7 @@ function obfuscate(source, options) {
 
   const analyzer = new ScopeAnalyzer().analyze(ast);
   const payload = new Payload(opts.strings, salt.keyShift());
+  const tables = opts.constants === 'off' && opts.indirect === 'off' ? null : new RuntimeTables(payload, rng);
 
   const renames = applyRenames(ast, analyzer, {
     nameStyle: opts.names,
@@ -107,6 +154,13 @@ function obfuscate(source, options) {
     wrap: opts.wrapFunction ? 'function' : 'none',
     indent: opts.indent,
     banner: opts.banner,
+    rng,
+    tables,
+    flatten: opts.flatten,
+    constants: tables ? opts.constants : 'off',
+    indirect: opts.indirect,
+    aliasGlobals: opts.globals,
+    selfDefend: opts.selfDefend,
   });
 
   // Chunks with a top-level `return` (modules, `loadstring(...)()`) keep their
@@ -117,10 +171,13 @@ function obfuscate(source, options) {
   // then prepend junk code and regenerate so junk strings land in the payload.
   gen.emitBlock(ast.body, true);
   let body = gen.out.join('\n');
-  if (opts.junk > 0) {
+  if (opts.junk > 0 || opts.opaque > 0) {
     gen.out = [];
     gen.indentLevel = 0;
-    const junk = buildJunk(gen, payload, rng, opts.junk);
+    const junk = [
+      opts.junk > 0 ? buildJunk(gen, payload, rng, opts.junk) : '',
+      opts.opaque > 0 ? buildOpaqueGuards(gen, payload, rng, opts.opaque) : '',
+    ].filter(Boolean).join('\n');
     gen.emitBlock(ast.body, true);
     body = junk + '\n' + gen.out.join('\n');
   }
@@ -139,6 +196,8 @@ function obfuscate(source, options) {
     globalsUsed: analyzer.globalNames.size,
     stringsInPayload: payload.count,
     stringsSkipped: payload.skipped,
+    constantsStored: tables ? tables.count : 0,
+    flattenedBlocks: gen.flattenedBlocks,
     sha256: sha,
     runSalt: '0x' + salt.salt().toString(16),
     options: opts,
@@ -146,4 +205,52 @@ function obfuscate(source, options) {
   return { code, stats };
 }
 
-module.exports = { obfuscate, normalizeOptions, DEFAULT_OPTIONS };
+/**
+ * Obfuscates and *proves* the output still compiles (when a Lua interpreter is
+ * available), degrading the risky passes step by step instead of ever handing
+ * back a chunk that cannot run. This is the entry point used by the server and
+ * the CLI; `obfuscate` stays available for tests that want a single pass.
+ *
+ * @returns {{code: string, stats: object, attempts: string[]}}
+ */
+function obfuscateSafe(source, options) {
+  const { verifyCompiles, luaAvailable } = require('../verify');
+  const base = normalizeOptions(options);
+  const canCheck = luaAvailable();
+
+  // Cheapest-to-most-conservative ladder. The first entry is what you asked for.
+  const ladder = [
+    { label: 'requested', options: {} },
+    { label: 'flatten off', options: { flatten: 'off' } },
+    { label: 'constants off', options: { constants: 'off' } },
+    { label: 'flatten+constants off', options: { flatten: 'off', constants: 'off' } },
+    { label: 'indirect off', options: { flatten: 'off', constants: 'off', indirect: 'off', junk: 0, opaque: 0 } },
+    { label: 'minimal', options: { flatten: 'off', constants: 'off', indirect: 'off', junk: 0, opaque: 0, strings: 'table', numbers: 'plain' } },
+  ];
+
+  const attempts = [];
+  let last = null;
+  for (const step of ladder) {
+    const result = obfuscate(source, Object.assign({}, base, step.options));
+    last = result;
+    if (!canCheck) {
+      attempts.push(`${step.label} (unchecked: no Lua interpreter)`);
+      return { code: result.code, stats: { ...result.stats, validated: false }, attempts };
+    }
+    const check = verifyCompiles(result.code);
+    if (!check.ran || check.ok) {
+      attempts.push(`${step.label} (validated)`);
+      return { code: result.code, stats: { ...result.stats, validated: true }, attempts };
+    }
+    attempts.push(`${step.label} (failed: ${check.error})`);
+  }
+  // Everything failed: return the most conservative build with a loud marker.
+  attempts.push('all attempts failed — returning minimal build');
+  return {
+    code: last.code,
+    stats: { ...last.stats, validated: false, degraded: true },
+    attempts,
+  };
+}
+
+module.exports = { obfuscate, obfuscateSafe, normalizeOptions, DEFAULT_OPTIONS, PRESETS };

@@ -2,6 +2,20 @@
 
 const { ObfuscatorError } = require('./errors');
 
+/**
+ * Anti-tamper prelude. `debug.gethook()` returns the active hook (Lua 5.1+
+ * returns hook, mask, count), so a hooked/step-debugged session aborts before
+ * any real work happens.
+ */
+const SELF_DEFEND = `do
+local d=rawget(_G,"debug")
+if d and d.gethook then
+  local ok=pcall(d.gethook)
+  if ok and d.gethook()~=nil then error("integrity check failed",0) end
+end
+end
+`;
+
 const BINARY_PREC = {
   'or': 1, 'and': 2,
   '<': 3, '>': 3, '<=': 3, '>=': 3, '~=': 3, '==': 3,
@@ -122,6 +136,19 @@ class Generator {
   constructor(payload, options) {
     this.payload = payload;
     this.options = options || {};
+    this.rng = options.rng || Math.random;
+    this.tables = options.tables || null;          // ObfTables (runtime constants)
+    this.flatten = options.flatten || 'off';
+    this.flattenMin = options.flattenMin || 2;
+    this.constants = options.constants || 'off';   // 'off' | 'split' | 'xor'
+    this.indirect = options.indirect || 'off';     // 'off' | 'read' | 'all'
+    this.aliasAll = options.aliasGlobals || false;
+    this.inAssignedName = false;
+    this.freshCounter = 0;
+    this.flattenedBlocks = 0;
+    this.flattenDepth = 0;   // >0 while emitting a flattened block's subtree
+    this.aliasMap = new Map();          // global name -> local alias
+    this.aliasDecls = [];               // lines emitted at chunk level
     this.numberStyle = this.options.numberStyle || 'hex';
     this.indentText = this.options.indent === 'tab' ? '\t' : '  ';
     this.indentLevel = 0;
@@ -133,6 +160,73 @@ class Generator {
     this.out.push(this.indentText.repeat(this.indentLevel) + line);
   }
 
+  /** Integer in [lo, hi]. */
+  randInt(lo, hi) {
+    return lo + Math.floor(this.rng() * (hi - lo + 1));
+  }
+
+  /**
+   * Globals that may be captured into a chunk-level local alias. Anything
+   * mutated through such an alias (e.g. a `_G.foo` assignment) is excluded,
+   * and `--globals` is required, so this is opt-in.
+   */
+  globalAlias(name) {
+    if (!this.aliasAll || this.inAssignedName) return null;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return null;
+    if (this.aliasMap.has(name)) return this.aliasMap.get(name);
+    if (name === '_G' || name === '_ENV' || name === 'require' || name === 'loadstring') return null;
+    const alias = this.fresh('g');
+    this.aliasMap.set(name, alias);
+    // `local __g1 = rawget(_G,"print")` keeps a single global lookup and works
+    // for functions, tables and plain values.
+    const key = this.tables ? this.tables.str(name) : JSON.stringify(name);
+    this.aliasDecls.push(`local ${alias}=rawget(_G,${key})`);
+    return alias;
+  }
+
+  /** A fresh identifier that cannot collide with anything the user wrote. */
+  fresh(hint) {
+    const name = `__${hint || 't'}${(this.freshCounter++).toString(36)}`;
+    return name;
+  }
+
+  /**
+   * Builds a Number AST node. `plain` skips the runtime-constant table, which
+   * is used for compiler-injected values (dispatch codes) that gain nothing
+   * from obfuscation and would only balloon the table.
+   */
+  numberNode(value, plain) {
+    return { type: 'Number', value, raw: String(value), line: 0, plain: !!plain };
+  }
+
+  /**
+   * Obfuscates an integer constant: splits it across two runtime entries, or
+   * wraps it in an opaque `v = ((v + b) - b)` expression.
+   */
+  constantCode(value) {
+    if (this.constants === 'off' || !this.tables) return null;
+    const v = value < 0 ? -value : value;
+    if (!Number.isInteger(v) || v > 0x7fffffff) return null;
+    const sign = value < 0 ? '-' : '';
+    const form = this.randInt(0, 2);
+    if (form === 0) {
+      const lo = this.randInt(0, 0xffff);
+      const hi = v - lo;
+      const a = this.tables.scalar(lo);
+      const b = v - lo === 0 ? null : this.tables.scalar(hi);
+      return b ? `(${sign}${a}+${b})` : `${sign}${a}`;
+    }
+    if (form === 1) {
+      // Additive split of the operand itself: x*v == x*lo + x*hi.
+      const lo = this.randInt(0, Math.max(0, v - 1));
+      const hi = v - lo;
+      return `(${sign}${this.tables.scalar(lo)}+${this.tables.scalar(hi)})`;
+    }
+    const b = this.randInt(1, 0xffff);
+    const stored = this.tables.scalar(v + b);
+    return `((${stored})-${this.tables.scalar(b)})`;
+  }
+
   // ---- entry --------------------------------------------------------------
 
   /**
@@ -142,11 +236,15 @@ class Generator {
   generateFinal(body) {
     const payloadCode = this.payload.build();
     const header = this.options.banner ? '-- protected by arc3us-x\n' : '';
+    void header;
     const runtime = this.payload.mode === 'encrypted' && this.payload.runtimeNeeded
       ? encryptRuntime()
       : '';
     const decl = payloadCode ? payloadCode + '\n' : '';
-    const head = `${runtime}${decl}`;
+    const tablesCode = this.tables ? this.tables.build() : '';
+    const aliases = this.aliasDecls.length ? this.aliasDecls.join('\n') + '\n' : '';
+    const defend = this.options.selfDefend ? SELF_DEFEND : '';
+    const head = `${defend}${runtime}${decl}${tablesCode}${aliases}`;
     const wrapped = this.options.wrap === 'function' && !this.hasTopLevelReturn;
     let program;
     if (wrapped) {
@@ -173,11 +271,33 @@ class Generator {
   }
 
   emitBlock(list, topLevel) {
-    for (const stmt of list) {
+    // Only flatten at the outermost level of a block: the replacement node
+    // itself contains a `while`/`if` whose nested lists must not be flattened
+    // again, or the pass would recurse into its own output.
+    const flattened = this.flattenDepth === 0 ? this.maybeFlatten(list) : null;
+    const items = flattened ? [flattened] : list;
+    if (flattened) this.flattenDepth++;
+    for (const stmt of items) {
       if (!stmt) continue;
       this.stmt(stmt);
     }
-    if (!topLevel) return;
+    if (flattened) this.flattenDepth--;
+  }
+
+  /**
+   * Applies control-flow flattening to a block when it is profitable and safe.
+   * Returns the replacement statement, or null to emit the block normally.
+   */
+  maybeFlatten(list) {
+    if (this.flatten === 'off') return null;
+    if (!list || list.length < 2) return null;
+    const { flattenBlock } = require('./cff');
+    const result = flattenBlock(list, this, {
+      mode: this.flatten,
+      minStatements: this.flattenMin,
+    });
+    if (result) this.flattenedBlocks++;
+    return result;
   }
 
   // ---- statements ---------------------------------------------------------
@@ -185,10 +305,18 @@ class Generator {
   stmt(node) {
     switch (node.type) {
       case 'Local': {
-        const names = node.names.map((n) => n.binding && n.binding.newName ? n.binding.newName : n.name);
-        const suffix = names.length > 1 ? '' : '';
+        const preset = node.presetBindings || [];
+        const names = node.names.map((n, i) => preset[i]
+          || (n.binding && n.binding.newName ? n.binding.newName : n.name));
+        // `local a,b = f(...)`: skipping the expression would lose trailing
+        // return values, so never "optimise" this away.
         if (node.exprs.length) {
-          this.emit(`local ${names.join(',')}=${this.exprList(node.exprs)}${suffix}`);
+          this.emit(`local ${names.join(',')}=${this.exprList(node.exprs)}`);
+        } else if (names.length > 8) {
+          // Hoisted declaration lists can be very long; wrap them for sanity.
+          for (let i = 0; i < names.length; i += 8) {
+            this.emit(`local ${names.slice(i, i + 8).join(',')}`);
+          }
         } else {
           this.emit(`local ${names.join(',')}`);
         }
@@ -198,7 +326,10 @@ class Generator {
         const name = node.binding && node.binding.newName ? node.binding.newName : node.name;
         this.emit(`local function ${name}(${this.params(node.func)})`);
         this.indentLevel++;
+        const savedDepth = this.flattenDepth;
+        this.flattenDepth = 0;
         this.emitBlock(node.func.body, false);
+        this.flattenDepth = savedDepth;
         this.indentLevel--;
         this.emit('end');
         break;
@@ -210,13 +341,18 @@ class Generator {
         if (node.method) target += `:${node.method}`;
         this.emit(`function ${target}(${this.params(node.func)})`);
         this.indentLevel++;
+        const savedDepth = this.flattenDepth;
+        this.flattenDepth = 0;
         this.emitBlock(node.func.body, false);
+        this.flattenDepth = savedDepth;
         this.indentLevel--;
         this.emit('end');
         break;
       }
       case 'Assign': {
+        this.inAssignedName = true;
         const targets = node.targets.map((t) => this.expr(t, 0)).join(',');
+        this.inAssignedName = false;
         if (node.op === '=') {
           this.emit(`${targets}=${this.exprList(node.values)}`);
         } else {
@@ -334,10 +470,30 @@ class Generator {
 
   exprRaw(node) {
     switch (node.type) {
-      case 'Name':
-        return node.identifier || node.name;
+      case 'Name': {
+        // An identifier that differs from the source name was already resolved
+        // to a (renamed) local by scope analysis: emit it verbatim and never
+        // treat it as a global.
+        if (node.identifier && node.identifier !== node.name) return node.identifier;
+        const name = node.name;
+        // Compiler-injected names (dispatch variables) always start with `__`.
+        if (name.startsWith('__')) return name;
+        if (node.binding && node.binding.newName) return node.identifier || name;
+        if (!node.binding) {
+          const alias = this.globalAlias(name);
+          if (alias) return alias;
+          if (this.indirect !== 'off' && !this.inAssignedName && this.tables) {
+            return `_G[${this.tables.str(name)}]`;
+          }
+        }
+        return name;
+      }
       case 'Number': {
         const v = node.value;
+        // Never rewrite the implicit `0`/`1` of for-loop bounds separately;
+        // they are handled by the same path, which is fine.
+        const constCode = (this.inAssignedName || node.plain) ? null : this.constantCode(v);
+        if (constCode) return constCode;
         if (this.numberStyle === 'hex' && Number.isInteger(v) && Math.abs(v) <= 0xFFFFFFFF && v >= 0) {
           return '0x' + v.toString(16);
         }
@@ -396,12 +552,15 @@ class Generator {
         const head = `function(${this.params(node)})`;
         const savedIndent = this.indentLevel;
         const savedOut = this.out;
+        const savedDepth = this.flattenDepth;
+        this.flattenDepth = 0;
         this.out = [];
         this.indentLevel = savedIndent + 1;
         this.emitBlock(node.body, false);
         const body = this.out.join('\n');
         this.out = savedOut;
         this.indentLevel = savedIndent;
+        this.flattenDepth = savedDepth;
         const pad = this.indentText.repeat(savedIndent);
         if (!body) return `${head} end`;
         return `${head}\n${body}\n${pad}end`;

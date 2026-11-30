@@ -240,6 +240,8 @@ class Parser {
       break;
     }
     const func = this.parseFunctionBody(line, false);
+    // `function obj:m()` gets an implicit first parameter `self`.
+    if (method) func.isMethod = true;
     return { type: 'FunctionDecl', base, path, method, func, line };
   }
 
